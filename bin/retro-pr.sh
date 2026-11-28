@@ -22,22 +22,27 @@
 #   <main-worktree>-<branch>. With --join it uses that existing retro-* branch
 #   (local or on origin) instead: a worktree already on it is reused when
 #   clean, otherwise one is created; either way it is fast-forwarded to
-#   origin/<branch>. The caller's own tree is never checked out or changed.
+#   origin/<branch>. A branch checked out in the main worktree or the caller's
+#   own tree, or one that has diverged from origin, is refused before any tree
+#   is created. The caller's own tree is never checked out or changed.
 #
 #   Base: origin/develop when it exists, otherwise the target of origin/HEAD.
 #   The checked-out branch never decides, so a session on main in a repo with
 #   develop still gets develop.
 #
 # publish
-#   Refuses a worktree with uncommitted changes or no commits ahead of
-#   origin/<base>. Pushes the branch and opens a PR to <base> (reusing an open
+#   Refuses a worktree with uncommitted changes or no new commits: none ahead
+#   of origin/<branch> when the branch is on origin already, otherwise none
+#   ahead of origin/<base>. Pushes the branch and opens a PR (reusing an open
 #   one) through git-push-pr-merge.sh --no-merge, so nothing is merged. Then
-#   removes the worktree. The branch stays, locally and on origin.
+#   removes the worktree. The branch stays, locally and on origin. The PR goes
+#   to the base of the branch's open PR when it has one, otherwise to <base>.
 #
 # Output (stdout):
 #   prepare  WORKTREE: <path>, BRANCH: <branch>, BASE: <base>, one per line
-#   publish  git-push-pr-merge.sh's lines (PR_NUMBER:, PR_URL:, STATUS:),
-#            then REMOVED: <worktree>
+#   publish  git-push-pr-merge.sh's PR_EDIT: (only on a changed reused PR),
+#            PR_NUMBER:, PR_URL: and STATUS: lines, then REMOVED: <worktree>.
+#            Its progress output goes to stderr.
 #
 # Exit codes:
 #   0 = done
@@ -63,6 +68,8 @@ die() { echo "retro-pr.sh: $*" >&2; exit 1; }
 # lists branches by it.
 BRANCH_PREFIX="retro-"
 DEVELOP="develop"
+# The lines of git-push-pr-merge.sh's output that publish passes on to stdout.
+PUSH_RESULT_LINES='^(PR_EDIT|PR_NUMBER|PR_URL|STATUS): '
 
 # An exported GIT_DIR or GIT_WORK_TREE would point every git call below at
 # another repository. Nothing here needs them.
@@ -80,23 +87,39 @@ done
 [[ $# -ge 1 ]] || usage
 COMMAND="$1"; shift
 
+has_ref() { # dir ref
+    git -C "$1" rev-parse --verify -q "$2" >/dev/null
+}
+
 # Print the base branch of the repository at <dir>, or fail when it has none.
 retro_base() { # dir
-    local head
-    if git -C "$1" rev-parse --verify -q "refs/remotes/origin/$DEVELOP" >/dev/null; then
+    if has_ref "$1" "refs/remotes/origin/$DEVELOP"; then
         echo "$DEVELOP"
         return 0
     fi
-    head=$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
-    echo "${head#origin/}"
+    origin_head_branch "$1"
+}
+
+# Fetch origin and print the base branch of the repository at <dir>. A failed
+# fetch (offline, sandbox) still leaves the last fetched refs. Meant for $(...),
+# where die ends only the subshell: the caller adds `|| exit 1`.
+fetch_base() { # dir
+    git -C "$1" fetch -q origin >&2 \
+        || echo "retro-pr.sh: fetching origin failed; using the last fetched refs." >&2
+    retro_base "$1" \
+        || die "no base: origin/$DEVELOP does not exist and origin/HEAD is not set (git remote set-head origin --auto)"
 }
 
 is_dirty() { # worktree
     [[ -n "$(git -C "$1" status --porcelain 2>/dev/null)" ]]
 }
 
-has_ref() { # dir ref
-    git -C "$1" rev-parse --verify -q "$2" >/dev/null
+# Succeed unless the local <branch> and origin/<branch> have diverged. A local
+# branch ahead of origin (an earlier publish that failed) is fine.
+can_fast_forward() { # dir branch
+    has_ref "$1" "refs/heads/$2" && has_ref "$1" "refs/remotes/origin/$2" || return 0
+    git -C "$1" merge-base --is-ancestor "refs/heads/$2" "refs/remotes/origin/$2" \
+        || git -C "$1" merge-base --is-ancestor "refs/remotes/origin/$2" "refs/heads/$2"
 }
 
 # Bring a joined worktree up to the branch's state on origin, so a commit made
@@ -131,17 +154,20 @@ prepare() {
     main=$(main_worktree_root "$root")
     git -C "$root" remote get-url origin >/dev/null 2>&1 || die "$root has no origin remote; no base to branch from"
 
-    # A failed fetch (offline, sandbox) still leaves the last fetched refs.
-    git -C "$root" fetch -q origin >&2 \
-        || echo "retro-pr.sh: fetching origin failed; using the last fetched refs." >&2
-
-    base=$(retro_base "$root") \
-        || die "no base: origin/$DEVELOP does not exist and origin/HEAD is not set (git remote set-head origin --auto)"
+    base=$(fetch_base "$root") || exit 1
 
     if [[ -n "$join" ]]; then
         branch="$join"
+        # Checked before any tree exists, so a refusal leaves nothing behind.
+        can_fast_forward "$root" "$branch" \
+            || die "$branch has diverged from origin/$branch; reconcile it by hand"
         existing=$(awk -F'\t' -v b="$branch" '$2 == b { print $1; exit }' <<< "$(worktree_list "$root")")
         if [[ -n "$existing" ]]; then
+            # The main worktree or the caller's own tree is the session's
+            # checkout: writing there is what this script exists to avoid, and
+            # publish would refuse it or remove the session's tree.
+            [[ "$existing" != "$main" && "$existing" != "$root" ]] \
+                || die "$branch is checked out in $existing, the session's own tree; switch that tree to another branch first"
             # A registration whose directory is gone (prunable) would otherwise
             # pass as clean and be handed out as a tree that does not exist.
             [[ -d "$existing" ]] || die "$branch is registered at $existing, which no longer exists; run git worktree prune first"
@@ -180,7 +206,7 @@ prepare() {
 }
 
 publish() {
-    local wt="" title="" body="" root main branch base ahead
+    local wt="" title="" body="" root main branch base since pr_json pr_base ahead out status
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --title) [[ $# -ge 2 ]] || usage; title="$2"; shift 2 ;;
@@ -199,16 +225,31 @@ publish() {
     [[ "$branch" == "$BRANCH_PREFIX"* ]] || die "$root is on '${branch:-a detached HEAD}', not a ${BRANCH_PREFIX}* branch"
     is_dirty "$root" && die "$root has uncommitted changes; commit them with git-commit.sh --repo $root first"
 
-    git -C "$root" fetch -q origin >&2 \
-        || echo "retro-pr.sh: fetching origin failed; using the last fetched refs." >&2
-    base=$(retro_base "$root") \
-        || die "no base: origin/$DEVELOP does not exist and origin/HEAD is not set (git remote set-head origin --auto)"
-    ahead=$(git -C "$root" rev-list --count "origin/$base..HEAD" 2>/dev/null) || die "cannot compare $branch with origin/$base"
-    [[ "$ahead" -gt 0 ]] || die "nothing to publish: $branch has no commits ahead of origin/$base"
+    base=$(fetch_base "$root") || exit 1
 
-    "$BIN_DIR/git-push-pr-merge.sh" --repo "$root" --base "$base" --title "$title" \
-        --body-file "$body" --no-merge \
-        || die "push or PR failed; $root is kept"
+    # A branch on origin (joined, or pushed before) already carries published
+    # commits; only the ones on top of them are new.
+    since="origin/$base"
+    has_ref "$root" "refs/remotes/origin/$branch" && since="origin/$branch"
+    ahead=$(git -C "$root" rev-list --count "$since..HEAD" 2>/dev/null) || die "cannot compare $branch with $since"
+    [[ "$ahead" -gt 0 ]] || die "nothing to publish: $branch has no commits ahead of $since"
+
+    # Such a branch's open PR keeps its own base: the base rule may answer
+    # differently now (develop created since), and git-push-pr-merge.sh reuses a
+    # PR only against the base it is given. Without an answer from gh the rule
+    # holds.
+    if [[ "$since" == "origin/$branch" ]]; then
+        pr_json=$(cd "$root" && gh pr list --head "$branch" --state open --json baseRefName 2>/dev/null) \
+            && pr_base=$(jq -r '.[0].baseRefName // empty' <<< "$pr_json" 2>/dev/null) \
+            && [[ -n "$pr_base" ]] && base="$pr_base"
+    fi
+
+    out=$("$BIN_DIR/git-push-pr-merge.sh" --repo "$root" --base "$base" --title "$title" \
+        --body-file "$body" --no-merge)
+    status=$?
+    grep -vE "$PUSH_RESULT_LINES" <<< "$out" >&2
+    grep -E "$PUSH_RESULT_LINES" <<< "$out"
+    [[ "$status" -eq 0 ]] || die "push or PR failed; $root is kept"
 
     git -C "$main" worktree remove "$root" >&2 || die "PR opened, but removing $root failed"
     echo "REMOVED: $root"

@@ -34,14 +34,15 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 TODAY=$(date +%F)
 
-# A fake gh: `pr list` finds no PR, `pr create` answers with a PR URL. Every
-# call is appended to $GH_LOG, one line per call.
+# A fake gh: `pr list` finds no PR, `pr create` answers with a PR URL. The
+# base lookup of publish (`--json baseRefName`) answers $GH_PR_BASE_JSON when
+# set. Every call is appended to $GH_LOG, one line per call.
 mkdir -p "$T/fakebin"
 cat > "$T/fakebin/gh" <<'FAKE_GH'
 #!/bin/bash
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
-    "pr list")   echo "[]" ;;
+    "pr list")   case "$*" in *baseRefName*) echo "${GH_PR_BASE_JSON:-[]}" ;; *) echo "[]" ;; esac ;;
     "pr create") echo "https://github.com/acme/shop/pull/41" ;;
     *)           echo "fake gh: unexpected call: $*" >&2; exit 1 ;;
 esac
@@ -180,6 +181,9 @@ OUT=$(run "$R6" publish "$WT6" --title "retro: capture deploy notes" --body-file
 check "publish exits 0" "0" "$?"
 check "publish prints the PR URL" "https://github.com/acme/shop/pull/41" "$(field "$OUT" PR_URL)"
 check "publish reports the removed worktree" "$WT6" "$(field "$OUT" REMOVED)"
+check "stdout holds only the result lines" "" \
+    "$(grep -vE '^(PR_EDIT|PR_NUMBER|PR_URL|STATUS|REMOVED): ' <<< "$OUT")"
+check "the progress lines go to stderr" "yes" "$(contains "$(cat "$T/stderr")" "=== Pushing")"
 check "the worktree directory is gone" "no" "$([[ -e "$WT6" ]] && echo yes || echo no)"
 check "the worktree is no longer registered" "no" \
     "$(git -C "$R6" worktree list --porcelain | grep -q "$WT6" && echo yes || echo no)"
@@ -212,6 +216,46 @@ check "a worktree not on retro-* exits 1" "1" \
 check "no refusal reached gh" "" "$(cat "$GH_LOG")"
 check "publish without --title exits 2" "2" "$(status_of "$R6" publish "$WT7" --body-file "$T/body6.md")"
 check "publish without a worktree exits 2" "2" "$(status_of "$R6" publish --title t --body-file "$T/body6.md")"
+
+echo "== 8. join refusals leave nothing behind =="
+R8=$(make_repo app main develop)
+J8=retro-2026-01-03-ci-notes
+git -C "$T/app-seed" switch -q -c "$J8" develop
+git -C "$T/app-seed" commit -q --allow-empty -m "retro: capture ci notes"
+git -C "$T/app-seed" push -q "$T/app.git" "$J8" 2>/dev/null
+git -C "$R8" fetch -q origin
+# The session's own checkout is on the branch: that tree is not handed out.
+git -C "$R8" switch -q "$J8"
+check "joining the branch the main worktree is on exits 1" "1" "$(status_of "$R8" prepare ignored --join "$J8")"
+check "the refusal names the session's tree" "yes" "$(contains "$(cat "$T/stderr")" "session's own tree")"
+# A local commit and a different one on origin: diverged.
+git -C "$R8" commit -q --allow-empty -m "local edit"
+git -C "$R8" switch -q main
+git -C "$T/app-seed" commit -q --allow-empty -m "retro: capture more ci notes"
+git -C "$T/app-seed" push -q "$T/app.git" "$J8" 2>/dev/null
+check "joining a diverged branch exits 1" "1" "$(status_of "$R8" prepare ignored --join "$J8")"
+check "the refusal says it diverged" "yes" "$(contains "$(cat "$T/stderr")" "diverged")"
+check "and creates no worktree" "no" "$([[ -e "$T/app-$J8" ]] && echo yes || echo no)"
+
+echo "== 9. publish on a joined branch =="
+# A retro PR opened to main before develop existed; this retro joins it.
+R9=$(make_repo site main develop)
+J9=retro-2026-01-04-docs-notes
+git -C "$T/site-seed" switch -q -c "$J9" main
+git -C "$T/site-seed" commit -q --allow-empty -m "retro: capture docs notes"
+git -C "$T/site-seed" push -q "$T/site.git" "$J9" 2>/dev/null
+WT9=$(field "$(run "$R9" prepare ignored --join "$J9")" WORKTREE)
+: > "$GH_LOG"
+check "a join without a new commit exits 1" "1" \
+    "$(status_of "$R9" publish "$WT9" --title t --body-file "$T/body6.md")"
+check "and says there is nothing to publish" "yes" "$(contains "$(cat "$T/stderr")" "nothing to publish")"
+check "and reaches no gh" "" "$(cat "$GH_LOG")"
+git -C "$WT9" commit -q --allow-empty -m "retro: capture more docs notes"
+OUT=$(GH_PR_BASE_JSON='[{"baseRefName":"main"}]' run "$R9" publish "$WT9" --title t --body-file "$T/body6.md")
+check "publish with a new commit exits 0" "0" "$?"
+check "the PR keeps the open PR's base, not develop" "yes" \
+    "$(contains "$(cat "$GH_LOG")" "--base main --body-file")"
+check "and none goes to develop" "no" "$(contains "$(cat "$GH_LOG")" "--base develop")"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

@@ -456,13 +456,13 @@ The free-text "Other" answer stays available on every question: read it as a
 correction for that group ("apply, but leave out the line about X"), apply it, and ask
 again only when it is ambiguous.
 
-**Choose per item** gets a follow-up call: per group, `multiSelect` questions whose
-options are its proposals, one-line label each, and the user ticks the ones to apply.
-A question holds at most 4 options and a call at most 4 questions, so split the group
-into chunks of 4 (headers like `Memory 1/2`), up to 16 items per call. Name any items
-beyond 16 in the last question's text; they are applied only when the "Other" answer
-names them. **An item that is not ticked is not applied**: an empty answer never means
-"apply".
+**Choose per item** gets a follow-up call per group that chose it, one group after the
+other: `multiSelect` questions whose options are that group's proposals, one-line
+label each, and the user ticks the ones to apply. A question holds at most 4 options
+and a call at most 4 questions, so split the group into chunks of 4 (headers like
+`Memory 1/2`), up to 16 items per call. Name any items beyond 16 in the last
+question's text; they are applied only when the "Other" answer names them. **An item
+that is not ticked is not applied**: an empty answer never means "apply".
 
 ### Apply, fixed per group
 
@@ -481,10 +481,15 @@ codes), in three steps:
    `origin/develop` when it exists, otherwise the origin default branch, whatever is
    checked out. Exit 1: show its stderr to the user and stop this group; never fall
    back to writing in the current tree.
-2. Write the approved changes under `<worktree>`, with absolute paths only. Take the
-   after-numbers for the summary there:
-   `~/.claude/bin/claude-md-index-report.sh <worktree>` and
-   `~/.claude/bin/doc-budget-check.sh <worktree>/docs/`. Then
+2. The worktree holds the base branch's version of each doc, which can differ from
+   the checked-out one the proposals were drafted against. Before writing, take the
+   before-numbers there: `~/.claude/bin/claude-md-index-report.sh <worktree>` and
+   `~/.claude/bin/doc-budget-check.sh <worktree>/docs/`. Read each target file in the
+   worktree and apply the approved change to that version; when it does not fit
+   (section missing, text changed), say so and ask before adapting it. Write with
+   absolute paths only, then run both commands again for the after-numbers. The
+   numbers in the PR body are these, not the Phase 4 estimate. (Memory files are
+   checked with `doc-budget-check.sh <memory-dir>` where they are written.) Then
    `git -C <worktree> add <paths>` and, in a call of its own so the trailer hook
    applies, `~/.claude/bin/git-commit.sh --repo <worktree> --file
    /tmp/<project>-retro-commit-msg-<slug>.txt` with the message format below.
