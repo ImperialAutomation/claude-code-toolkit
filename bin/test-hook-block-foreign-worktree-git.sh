@@ -182,6 +182,26 @@ check 2 "worktree remove --force by relative path"  "git -C $BASE/main worktree 
 check 2 "worktree remove --force by worktree name"  "git -C $BASE/main worktree remove -f wt"
 check 0 "worktree remove --force of the own tree"   "git -C $BASE/wt worktree remove --force $BASE/main"
 
+# PR #365 fourth review (decision 1A, findings 1-5).
+check 2 "env -C is no parser target; whole-line check blocks (1A)" "env -C $BASE/wt git reset --hard"
+check 2 "process substitution as a redirect target" "git -C $BASE/wt status > >(git -C $BASE/wt reset --hard)"
+check 2 "process substitution after 2>"             "git -C $BASE/wt status 2> >(git -C $BASE/wt reset --hard)"
+check 0 "redirect target after a word still skipped" "git -C $BASE/wt status > /dev/null"
+check 2 "checkout --no-guess of a remote branch is a path" "git -C $BASE/wt checkout --no-guess develop"
+check 2 "checkout --no-g (abbreviated --no-guess)"  "git -C $BASE/wt checkout --no-g develop"
+check 2 "-c checkout.guess=false: remote branch is a path" "git -C $BASE/wt -c checkout.guess=false checkout develop"
+check 0 "--no-guess then --guess: DWIM again"       "git -C $BASE/wt checkout --no-guess --guess develop"
+check 0 "--no-guess with a local branch"            "git -C $BASE/wt checkout --no-guess spare"
+check 2 "alias body starting with -p"               "git -C $BASE/wt -c alias.x='-p checkout HEAD f.txt' x"
+check 2 "alias body starting with --no-pager"       "git -C $BASE/wt -c alias.x='--no-pager reset --hard' x"
+check 2 "alias body starting with another option"   "git -C $BASE/wt -c alias.x='--bogus checkout spare' x"
+check 0 "alias body -p with a branch switch"        "git -C $BASE/wt -c alias.x='-p checkout spare' x"
+check 0 "quoted # in a commit message (#125)"       "git -C $BASE/wt commit -m 'reset parser (#125)'"
+check 0 "quoted # in double quotes (#125)"          "git -C $BASE/wt commit -m \"reset parser (#125)\""
+check 2 "quoted # does not hide a destructive call" "git -C $BASE/wt commit -m 'x (#1)'; git -C $BASE/wt reset --hard"
+check 2 "unquoted # after a quoted one"             "git -C $BASE/wt commit -m '#1' # reset
+git -C $BASE/wt reset --hard"
+
 # Allowed: read-only stash verbs.
 check 0 "stash list is read-only"               "git -C $BASE/wt stash list"
 check 0 "stash show is read-only"               "git -C $BASE/wt stash show"
@@ -219,6 +239,14 @@ check 0 "apply from the branch it was raised on" "git -C $BASE/wt stash apply"
 # whose entry it is before touching it.
 check 0 "stash list from the other tree"         "git -C $BASE/main stash list"
 check 0 "stash show from the other tree"         "git -C $BASE/main stash show stash@{0}"
+
+# PR #365 fourth review, finding 6: a pop without -C acts on the caller's own
+# tree; a foreign -C elsewhere on the line has no say over it. The stash-origin
+# check of before #322 (against the first -C on the line) still applies: here
+# the top entry was raised on `other`, the branch of wt.
+check 0 "own stash pop next to a foreign -C"     "git -C $BASE/wt log -1 && git stash pop"
+check 2 "own stash pop does not hide a reset"    "git -C $BASE/wt log -1 && git stash pop && git -C $BASE/wt reset --hard"
+check 2 "origin check against the first -C (as main)" "git -C $BASE/main log -1 && git stash pop"
 
 # Allowed: out of scope.
 check 0 "same tree via explicit -C"             "git -C $BASE/main checkout -- f.txt"

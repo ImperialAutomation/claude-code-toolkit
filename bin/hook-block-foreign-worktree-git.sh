@@ -37,8 +37,10 @@
 #     name a commit, or literally a remote branch git would DWIM into a new
 #     branch (D7), in the target repository. The remote-branch match is literal,
 #     so a pathspec glob such as `*` stays a path.
-#   - Only git's own -C sets the target (D6). `env -C <wt> git ...` is the same
-#     deliberate act as `cd <wt> && git ...` and is not judged.
+#   - Only git's own -C sets the target for the parser (D6). `env -C <wt> git
+#     ...` is not a target for the parser; the whole-line check below still
+#     blocks it when <wt> is a foreign worktree and the line names a
+#     destructive verb (PR #365, decision 1A: never less strict than before).
 #
 # How a command is judged
 # -----------------------
@@ -51,6 +53,8 @@
 #   checkout  blocked: bare `--`, -f/--force, -p/--patch, --pathspec-from-file
 #             (long options also abbreviated),
 #             `.`, two or more positional arguments, or one that is not a ref
+#             (a remote branch counts only without --no-guess and
+#             checkout.guess=false)
 #             allowed: -b/-B/--orphan, --detach/--track/--no-track/--quiet and
 #             other long options, switching to an existing branch
 #             (a trailing `--` with nothing after it only disambiguates a
@@ -58,7 +62,8 @@
 #   switch    blocked: -f/--force/--discard-changes; everything else allowed
 #   restore, reset, clean   always blocked
 #   stash     list/show allowed; pop/apply/drop judged on the entry's origin
-#             (below); everything else (bare, push, -u, clear, ...) blocked
+#             (below), also without -C; everything else (bare, push, -u,
+#             clear, ...) blocked
 #   read-tree       blocked: -u together with --reset
 #   checkout-index  blocked: -f/--force
 #   worktree        blocked: remove with -f/--force, judged against the
@@ -69,8 +74,10 @@
 # `log --grep=clean`) is therefore never mistaken for the subcommand (#125).
 # An alias defined inline (`-c alias.x='reset --hard' x`, also through further
 # aliases) is expanded first and judged as what it runs, except when its name
-# is a git command: git ignores such an alias and runs the command. An inline
-# shell alias (`!...`) or one from --config-env cannot be judged and is blocked.
+# is a git command: git ignores such an alias and runs the command. Global
+# flags at the start of a body (`-p checkout ...`) are skipped. An inline shell
+# alias (`!...`), one from --config-env or one whose body starts with another
+# option cannot be judged and is blocked.
 #
 # Words come from lib/shell-tokens.sh, which splits like a shell: quotes
 # removed, chain operators and redirects (`2>&1`, `>/dev/null`) as their own
@@ -92,8 +99,9 @@
 # `-c` value or an env assignment naming a verb, --git-dir/--work-tree, a git
 # call without -C, an unresolvable alias. The split cannot be trusted when the
 # tokenizer gave up on a quote, a `#` that shlex reads as a comment and that
-# swallows the rest, a command substitution inside quotes, a backtick, or a
-# heredoc.
+# swallows the rest (a `#` inside quotes is none), a command substitution
+# inside quotes, a backtick, or a heredoc. A redirect whose target is a process
+# substitution (`> >(...)`) ends the command like any other `(`.
 #
 # Scope: only cross-worktree operations. Inside your own tree these commands stay
 # untouched: that is your own work to discard, and guarding it would add friction
@@ -219,13 +227,23 @@ scan_short_cluster() { # word destructive-letters value-letters
     echo N
 }
 
-is_ref() { # target-root word: does the word name a commit or a remote branch?
+# The `-c <k=v>` options of the git invocation being judged, as git arguments,
+# so a config lookup sees what that invocation sees. Set by judge_invocation.
+INLINE_CONFIG=()
+
+is_ref() { # target-root word guess: does the word name a commit, or (guess=1) a
+    # remote branch?
     [ "$2" = "-" ] && return 0
     git -C "$1" rev-parse --verify --quiet "$2^{commit}" >/dev/null 2>&1 && return 0
     # `checkout <name>` with no local branch <name> but a remote one creates a
     # tracking branch (DWIM): a branch switch, not a path restore (D7). Compared
     # literally against refs/remotes/<remote>/<name>, never as a ref pattern:
     # a pathspec glob such as `*` must not match every remote branch.
+    # With --no-guess or checkout.guess=false git does no DWIM and <name> is a
+    # pathspec.
+    [ "$3" = 1 ] || return 1
+    [ "$(git -C "$1" "${INLINE_CONFIG[@]}" config --type=bool --get checkout.guess 2>/dev/null)" = false ] \
+        && return 1
     local ref
     while IFS= read -r ref; do
         ref=${ref#refs/remotes/}
@@ -236,7 +254,7 @@ is_ref() { # target-root word: does the word name a commit or a remote branch?
 
 checkout_is_destructive() { # target-root args...
     local root=$1; shift
-    local creates=0 skip=0 a r
+    local creates=0 skip=0 guess=1 a r
     local -a positional=()
     while [ $# -gt 0 ]; do
         a=$1; shift
@@ -253,6 +271,10 @@ checkout_is_destructive() { # target-root args...
                 is_long_prefix "$a" pathspec-from-file 11 && return 0
                 is_long_prefix "$a" force 1 && return 0
                 is_long_prefix "$a" patch 2 && return 0
+                # The last of --guess/--no-guess wins. --no-g: no other
+                # negated checkout option starts with g.
+                is_long_prefix "$a" guess 1 && guess=1
+                is_long_prefix "$a" no-guess 4 && guess=0
                 ;;
             -?*)
                 r=$(scan_short_cluster "$a" fp bB)
@@ -269,7 +291,7 @@ checkout_is_destructive() { # target-root args...
     [ ${#positional[@]} -eq 0 ] && return 1
     [ ${#positional[@]} -ge 2 ] && return 0
     [ "${positional[0]}" = "." ] && return 0
-    is_ref "$root" "${positional[0]}" && return 1
+    is_ref "$root" "${positional[0]}" "$guess" && return 1
     return 0
 }
 
@@ -525,6 +547,7 @@ judge_invocation() { # words of one shell command
     # Inline aliases from `-c alias.<name>=<body>`, keyed by lowercase name:
     # git config variable names are case-insensitive.
     local -A aliases=()
+    INLINE_CONFIG=()
 
     # Find `git` (or a path ending in /git). Words before it are env
     # assignments or wrappers (env, rtk, command, ...).
@@ -547,6 +570,7 @@ judge_invocation() { # words of one shell command
             -c)
                 i=$((i + 1))
                 kv=${words[i]:-}
+                INLINE_CONFIG+=(-c "$kv")
                 if [[ "${kv,,}" == alias.*=* ]]; then
                     kv=${kv#*.}
                     key=${kv%%=*}
@@ -611,6 +635,15 @@ judge_invocation() { # words of one shell command
         # git refuses an alias loop; dropping each expanded alias ends one here.
         unset 'aliases[$k]'
         read -ra expansion <<< "$body"
+        # A body may start with global options (`-p checkout ...`). git takes
+        # the flags without a value; any other option it refuses in an alias
+        # or the hook cannot follow, so that alias is not judged.
+        while [ ${#expansion[@]} -gt 0 ] && [[ "${expansion[0]}" == -* ]]; do
+            case "$GLOBAL_FLAGS" in
+                *" ${expansion[0]} "*) expansion=("${expansion[@]:1}") ;;
+                *) shell_alias=1; understood=0; break 2 ;;
+            esac
+        done
         sub=${expansion[0]:-}
         args=("${expansion[@]:1}" "${args[@]}")
     done
@@ -619,8 +652,12 @@ judge_invocation() { # words of one shell command
         case "${args[0]:-}" in
             list|show) SEG_SAFE=$understood; return 0 ;;
             pop|apply|drop)
+                # Without -C git acts on the shell's cwd, which is out of scope
+                # like any git call without -C: a -C elsewhere on the line has
+                # no say over it, as before #322 (judge_stash_origin_whole_line
+                # keeps the origin check of that time).
                 check_stash_origin "$target" "${args[@]:1}"
-                [ -n "$target" ] && SEG_SAFE=$understood
+                SEG_SAFE=$understood
                 return 0
                 ;;
         esac
@@ -694,11 +731,14 @@ judge_whole_line() {
 
 # Can the split of the command line be trusted? Not when shlex gave up (no
 # tokens), when a `#` may have been read as a comment that swallows the rest
-# (shlex does so mid-word too, as in `${#a[@]}`), when a backtick or a quoted
+# (shlex does so mid-word too, as in `${#a[@]}`; a `#` inside quotes is no
+# comment), when a backtick or a quoted
 # `$(...)` hides a command inside one word, or when a heredoc body follows.
 split_is_uncertain() {
     [ ${#TOKENS[@]} -eq 0 ] && return 0
-    case "$COMMAND" in *'#'*|*'`'*) return 0 ;; esac
+    case "$COMMAND" in *'`'*) return 0 ;; esac
+    # A quoted `#` (`commit -m '... (#125)'`) is no comment (#125).
+    case "$COMMAND" in *'#'*) shell_comment_dropped "$COMMAND" && return 0 ;; esac
     local t
     for t in "${TOKENS[@]}"; do
         # shellcheck disable=SC2016  # a literal `$(`, not an expansion
@@ -715,8 +755,16 @@ mapfile -d '' TOKENS < <(shell_tokens "${COMMAND//\`/ ; }")
 SEGMENT=()
 SKIP_NEXT=0
 for tok in "${TOKENS[@]}" ';'; do
-    if [ "$SKIP_NEXT" = 1 ]; then SKIP_NEXT=0; continue; fi
-    if ! [[ "$tok" =~ ^[\;\&\|\(\)\<\>]+$ ]]; then
+    IS_OPERATOR=0
+    [[ "$tok" =~ ^[\;\&\|\(\)\<\>]+$ ]] && IS_OPERATOR=1
+    # A redirect's target is the next word. When an operator follows instead
+    # (`status > >(git reset --hard)`, a process substitution as the target),
+    # it is no target: handle it as the operator it is.
+    if [ "$SKIP_NEXT" = 1 ]; then
+        SKIP_NEXT=0
+        [ "$IS_OPERATOR" = 1 ] || continue
+    fi
+    if [ "$IS_OPERATOR" = 0 ]; then
         SEGMENT+=("$tok")
         continue
     fi
@@ -738,6 +786,22 @@ for tok in "${TOKENS[@]}" ';'; do
         SKIP_NEXT=1
     fi
 done
+
+# The stash-origin check from before #322, kept as it was so the hook never
+# allows a pop/apply/drop that it blocked then (decision 1B): a line naming one
+# had its origin judged against the FIRST -C target on the line, whichever git
+# call that belongs to.
+judge_stash_origin_whole_line() {
+    echo "$COMMAND" | grep -qE 'stash[[:space:]]+(pop|apply|drop)\b' || return 0
+    echo "$COMMAND" | grep -qE 'stash[[:space:]]+(list|show)\b' && return 0
+    local t ref
+    t=$(echo "$COMMAND" | grep -oE -- '-C[= ]+[^ ]+' | head -1 | sed -E 's/-C[= ]+//' || true)
+    t=${t%\"}; t=${t#\"}; t=${t%\'}; t=${t#\'}
+    case "$t" in "~"/*) t="$HOME/${t#\~/}" ;; esac
+    ref=$(echo "$COMMAND" | grep -oE 'stash@\{[0-9]+\}' | head -1 || true)
+    check_stash_origin "$t" ${ref:+"$ref"}
+}
+judge_stash_origin_whole_line
 
 if [ "$UNEXPLAINED" = 1 ] || split_is_uncertain; then
     judge_whole_line

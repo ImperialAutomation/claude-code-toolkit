@@ -38,3 +38,28 @@ for t in tokens:
     sys.stdout.write(t + "\0")
 ' "$1"
 }
+
+shell_comment_dropped() { # command: does shell_tokens drop a `#` comment?
+    # shlex reads `#` as a comment outside quotes, also in the middle of a word
+    # where bash does not (`${#a[@]}`), and drops the rest of the line. A `#`
+    # inside quotes is an ordinary character. Succeeds when the tokens with and
+    # without comment handling differ, or when only the latter fails on a quote
+    # that sits inside a comment.
+    python3 -c '
+import shlex, sys
+cmd = sys.argv[1].replace("\\\n", " ").replace("\n", ";")
+def tokens(commenters):
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = commenters
+    return list(lex)
+try:
+    with_comments = tokens("#")
+except ValueError:
+    sys.exit(1)
+try:
+    sys.exit(0 if tokens("") != with_comments else 1)
+except ValueError:
+    sys.exit(0)
+' "$1"
+}
