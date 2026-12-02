@@ -1038,6 +1038,13 @@ check(
 )
 
 check(
+    "for-search: $q followed by a non-name character is detected",
+    hook.command_has_for_issue_search_loop(
+        'for q in a b; do gh issue list --search "$q in:title"; done'
+    ),
+)
+
+check(
     "for-search: short -R/-s/-L with fixed values are detected",
     hook.command_has_for_issue_search_loop(
         'for q in a b; do gh issue list -R o/r -s open -L 5 -S "${q}"; done'
@@ -1054,6 +1061,17 @@ for label, loop in (
     ("a --jq filter", 'for q in a b; do gh issue list --search "$q" --json number --jq .[]; done'),
     ("a search without the loop variable", "for q in a b; do gh issue list --search fixed; done"),
     ("a state the wrapper rejects", 'for q in a b; do gh issue list --state merged --search "$q"; done'),
+    # The wrapper's text output cannot feed a pipe or a second command.
+    (
+        "a search piped into jq and xargs",
+        'for q in a b; do gh issue list -S "$q" --json number,title '
+        "| jq -r .[].number | xargs -n1 gh issue view; done",
+    ),
+    ("a search followed by another command", 'for q in a b; do gh issue list -S "$q"; sleep 1; done'),
+    ("a search echoed into a file", 'for q in a b; do echo "$q" > seen; gh issue list -S "$q"; done'),
+    # `$q` must not match a longer name that starts with it.
+    ("a search on $query in a loop over q", 'for q in 1 2; do gh issue list --search "$query" --limit 5; done'),
+    ("a search on ${qualifier} in a loop over q", 'for q in 1 2; do gh issue list --search "${qualifier}"; done'),
 ):
     check(
         f"for-search: {label} is NOT matched",
@@ -1107,6 +1125,15 @@ approved, reason, _ = run_hook('gh issue list --state all --search "login bug" -
 check("for-search: a single gh issue list --search stays approved", approved)
 check(
     "for-search: and gets no batch-issue-search.sh hint",
+    reason is None or "batch-issue-search.sh" not in reason,
+)
+
+_, reason, _ = run_hook(
+    'for q in a b; do gh issue list -S "$q" --json number,title '
+    "| jq -r .[].number | xargs -n1 gh issue view; done"
+)
+check(
+    "for-search: a piped loop body gets no batch-issue-search.sh deny",
     reason is None or "batch-issue-search.sh" not in reason,
 )
 

@@ -26,13 +26,15 @@
 #   it, the issue found by most queries first. That one is the likeliest
 #   duplicate. With no hits at all the summary says `no matches`, but only
 #   when every search ran: when gh failed for some or all queries, it says
-#   so instead, so a failed search never reads as "no duplicates".
+#   so instead, so a failed search never reads as "no duplicates". With hits
+#   and some failed searches, an `incomplete:` line after the hits names the
+#   queries that failed.
 #
 # Exit codes:
 #   0  every search ran (zero hits is an answer, not an error)
 #   1  at least one gh call failed; its stderr is passed through and the
 #      remaining queries still run
-#   2  usage error
+#   2  usage error, also an empty or whitespace-only query
 #
 # Examples:
 #   batch-issue-search.sh "login bug" "auth error" "session expired"
@@ -81,8 +83,15 @@ done
 
 [[ ${#QUERIES[@]} -gt 0 ]] || usage
 
-FAILED=0
-FAILED_COUNT=0
+# An empty search returns the newest issues unfiltered, which would read as hits.
+for query in "${QUERIES[@]}"; do
+  if [[ -z "${query//[[:space:]]/}" ]]; then
+    echo "empty query: every query needs a search term" >&2
+    exit 2
+  fi
+done
+
+FAILED_QUERIES=()        # queries whose gh call or output failed
 declare -A FOUND_BY=()   # issue number -> "q1", "q2"
 declare -A HIT_COUNT=()  # issue number -> how many queries found it
 declare -A LINE_OF=()    # issue number -> "#N STATE title"
@@ -92,15 +101,13 @@ for query in "${QUERIES[@]}"; do
   if ! json=$(gh issue list "${REPO_ARGS[@]}" --state "$STATE" --limit "$LIMIT" \
       --search "$query" --json number,state,title); then
     echo "(gh failed)"
-    FAILED=1
-    FAILED_COUNT=$(( FAILED_COUNT + 1 ))
+    FAILED_QUERIES+=("\"$query\"")
     continue
   fi
   # number<TAB>"#N STATE title" per hit; titles cannot hold a newline.
   if ! lines=$(jq -r '.[] | "\(.number)\t#\(.number) \(.state) \(.title)"' <<< "$json"); then
     echo "(unreadable gh output)"
-    FAILED=1
-    FAILED_COUNT=$(( FAILED_COUNT + 1 ))
+    FAILED_QUERIES+=("\"$query\"")
     continue
   fi
   if [[ -z "$lines" ]]; then
@@ -114,6 +121,8 @@ for query in "${QUERIES[@]}"; do
     FOUND_BY[$number]="${FOUND_BY[$number]:+${FOUND_BY[$number]}, }\"$query\""
   done <<< "$lines"
 done
+
+FAILED_COUNT=${#FAILED_QUERIES[@]}
 
 echo "== Summary"
 if [[ ${#HIT_COUNT[@]} -eq 0 && $FAILED_COUNT -eq ${#QUERIES[@]} ]]; then
@@ -129,6 +138,10 @@ else
   done | sort -t$'\t' -k1,1nr -k2,2n | while IFS=$'\t' read -r count number; do
     echo "${LINE_OF[$number]}  <- $count: ${FOUND_BY[$number]}"
   done
+  if [[ $FAILED_COUNT -gt 0 ]]; then
+    failed_list=$(printf '%s, ' "${FAILED_QUERIES[@]}")
+    echo "incomplete: $FAILED_COUNT of ${#QUERIES[@]} searches failed: ${failed_list%, }"
+  fi
 fi
 
-exit "$FAILED"
+exit $(( FAILED_COUNT > 0 ))

@@ -8,7 +8,8 @@
 # JSON array in $STUB/hits/<query> (an empty array when that file is absent),
 # so each query can be given its own hits. Every call is logged to
 # $STUB/calls, one argument per line between `--- call` markers; $STUB/fail
-# makes gh fail with a message on stderr.
+# makes gh fail with a message on stderr, $STUB/fail-query/<query> only for
+# that query.
 #
 # Hermetic: $HOME is a temp dir and no real `gh` or network is reached.
 #
@@ -56,6 +57,7 @@ while [[ $# -gt 0 ]]; do
     [[ "$1" == "--search" ]] && query="$2"
     shift
 done
+[[ -e "$STUB/fail-query/$query" ]] && { echo "gh: rate limited" >&2; exit 1; }
 cat "$STUB/hits/$query" 2>/dev/null || echo "[]"
 EOF
 chmod +x "$STUB/bin/gh"
@@ -71,7 +73,10 @@ hits() { # query issue-objects...
     printf '[%s]\n' "$(IFS=,; echo "$*")" > "$STUB/hits/$query"
 }
 
-reset_stub() { rm -rf "$STUB/hits" "$STUB/fail" "$STUB/calls"; mkdir -p "$STUB/hits"; }
+reset_stub() {
+    rm -rf "$STUB/hits" "$STUB/fail" "$STUB/fail-query" "$STUB/calls"
+    mkdir -p "$STUB/hits" "$STUB/fail-query"
+}
 
 OUT=""; RC=0; ERR=""
 run() { OUT=$(bash "$SEARCH" "$@" 2>"$T/stderr"); RC=$?; ERR=$(cat "$T/stderr"); }
@@ -94,6 +99,11 @@ run --limit abc x
 check "non-numeric --limit: exit 2" "2" "$RC"
 run --limit
 check "--limit without value: exit 2" "2" "$RC"
+run "login" ""
+check "empty query: exit 2" "2" "$RC"
+check "empty query: says why" "yes" "$(contains "$ERR" "empty query")"
+run "login" "   "
+check "whitespace-only query: exit 2" "2" "$RC"
 check "usage errors call no gh" "no" "$([[ -e "$STUB/calls" ]] && echo yes || echo no)"
 
 echo "== 1. three queries, grouped output and a deduplicated summary =="
@@ -161,6 +171,28 @@ check "every query still tried" "2" "$(grep -c '^--- call' "$STUB/calls")"
 SUMMARY=$(awk '/^== Summary/{f=1; next} f' <<< "$OUT")
 check "all searches failed: summary does not claim no matches" "no" "$(contains "$SUMMARY" "no matches")"
 check "all searches failed: summary says so" "yes" "$(contains "$SUMMARY" "every search failed")"
+
+echo "== 5. some searches fail, others hit =="
+reset_stub
+hits "login bug" "$(issue 12 OPEN "Login fails on Safari")"
+touch "$STUB/fail-query/auth error"
+run "login bug" "auth error" "dark mode"
+check "partial failure: exit 1" "1" "$RC"
+check "partial failure: gh stderr visible" "yes" "$(contains "$ERR" "gh: rate limited")"
+SUMMARY=$(awk '/^== Summary/{f=1; next} f' <<< "$OUT")
+check "partial failure: summary still lists the hit" "yes" "$(contains "$SUMMARY" "#12 OPEN")"
+check "partial failure: summary names the failed query" \
+    'incomplete: 1 of 3 searches failed: "auth error"' "$(grep '^incomplete:' <<< "$SUMMARY")"
+
+echo "== 6. unreadable gh output counts as a failed search =="
+reset_stub
+printf 'not json\n' > "$STUB/hits/broken"
+hits "login bug" "$(issue 12 OPEN "Login fails on Safari")"
+run "login bug" "broken"
+check "unreadable output: exit 1" "1" "$RC"
+check "unreadable output: marked in its group" "yes" "$(contains "$OUT" "(unreadable gh output)")"
+SUMMARY=$(awk '/^== Summary/{f=1; next} f' <<< "$OUT")
+check "unreadable output: summary names the query" "yes" "$(contains "$SUMMARY" '"broken"')"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

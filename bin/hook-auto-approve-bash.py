@@ -1370,9 +1370,9 @@ def _is_replaceable_issue_search(tokens, loop_var):
     values = _issue_search_option_values(tokens[3:])
     if values is None or "--search" not in values:
         return False
-    if f"${loop_var}" not in values["--search"] and (
-        f"${{{loop_var}}}" not in values["--search"]
-    ):
+    # `$q` or `${q}`, but not `$query`: the name must end where the variable does.
+    name = re.escape(loop_var)
+    if not re.search(rf"\$(?:\{{{name}\}}|{name}(?![A-Za-z0-9_]))", values["--search"]):
         return False
     fixed = [values.get(flag, "") for flag in ("--repo", "--state", "--limit", "--json")]
     if any("$" in value for value in fixed):
@@ -1389,18 +1389,34 @@ def _is_replaceable_issue_search(tokens, loop_var):
     return True
 
 
+def _is_header_echo(tokens):
+    """True for a plain `echo ...` without redirection: the `== $q` header the
+    wrapper prints itself."""
+    return tokens[:1] == ["echo"] and not any(
+        ">" in token or "<" in token for token in tokens
+    )
+
+
 def _loop_body_has_issue_search(segments, start, loop_var):
-    """True if the loop body starting at `segments[start]` runs a replaceable
-    gh issue search before the `done` that closes it. Same body walk as
-    _loop_body_sleeps."""
+    """True if the loop body starting at `segments[start]` is nothing but
+    replaceable gh issue searches (and `echo` headers) up to the `done` that
+    closes it. Same body walk as _loop_body_sleeps.
+
+    Any other segment (a pipe into jq or xargs, a second command) means the
+    loop does more than the wrapper does, so it is not matched: a deny there
+    would point at a wrapper that cannot replace it.
+    """
+    has_search = False
     for index in range(start, len(segments)):
         tokens = segments[index]
         body = tokens[1:] if index == start and tokens[:1] == ["do"] else tokens
+        if not body:
+            continue
         if body[:1] == ["done"]:
-            return False
+            return has_search
         if _is_replaceable_issue_search(body, loop_var):
-            return True
-        if "done" in body:
+            has_search = True
+        elif not _is_header_echo(body):
             return False
     return False
 
