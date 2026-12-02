@@ -164,6 +164,24 @@ check 2 "worktree remove --force"                   "git -C $BASE/wt worktree re
 check 0 "worktree remove without force"             "git -C $BASE/wt worktree remove $BASE/wt"
 check 0 "worktree list"                             "git -C $BASE/wt worktree list"
 
+# PR #365 third review: never less strict than the whole-line check (1B).
+check 2 "inline alias shadowing a builtin is ignored" "git -C $BASE/wt -c alias.reset=status reset --hard"
+check 2 "--attr-source takes the next word"         "git -C $BASE/wt --attr-source HEAD reset --hard"
+check 2 "unknown global option"                     "git -C $BASE/wt --some-new-option reset --hard"
+check 2 "recursive inline alias"                    "git -C $BASE/wt -c alias.a=b -c alias.b='reset --hard' a"
+check 2 "--config-env alias"                        "X='reset --hard' git -C $BASE/wt --config-env alias.y=X y"
+check 2 "bash -c with git not first"                "bash -c 'cd /tmp && git -C $BASE/wt reset --hard'"
+check 2 "eval with git not first"                   "eval \"true; git -C $BASE/wt reset --hard\""
+check 2 "rebase -x runs a command"                  "git -C $BASE/wt rebase -x 'git reset --hard' HEAD"
+check 2 "-c value runs a command"                   "git -C $BASE/wt -c core.pager='git reset --hard' log"
+check 2 "grep -O runs a pager command"              "git -C $BASE/wt grep -O'git reset --hard' x"
+check 0 "--attr-source with a branch switch"        "git -C $BASE/wt --attr-source HEAD checkout --no-track -b y origin/develop"
+check 0 "commit message naming a verb"              "git -C $BASE/wt commit -m 'reset the parser'"
+check 2 "worktree remove --force of a sibling via own -C" "git -C $BASE/main worktree remove --force $BASE/wt"
+check 2 "worktree remove --force by relative path"  "git -C $BASE/main worktree remove --force ../wt"
+check 2 "worktree remove --force by worktree name"  "git -C $BASE/main worktree remove -f wt"
+check 0 "worktree remove --force of the own tree"   "git -C $BASE/wt worktree remove --force $BASE/main"
+
 # Allowed: read-only stash verbs.
 check 0 "stash list is read-only"               "git -C $BASE/wt stash list"
 check 0 "stash show is read-only"               "git -C $BASE/wt stash show"

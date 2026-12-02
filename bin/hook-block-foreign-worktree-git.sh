@@ -61,25 +61,39 @@
 #             (below); everything else (bare, push, -u, clear, ...) blocked
 #   read-tree       blocked: -u together with --reset
 #   checkout-index  blocked: -f/--force
-#   worktree        blocked: remove with -f/--force
+#   worktree        blocked: remove with -f/--force, judged against the
+#                   worktree being removed, not the -C tree
 #   anything else (add, grep, log, show, diff, ...)   allowed
 #
 # A verb that appears as a path or a pattern (`add docs/restore.md`,
 # `log --grep=clean`) is therefore never mistaken for the subcommand (#125).
-# An alias defined inline (`-c alias.x='reset --hard' x`) is expanded first and
-# judged as what it runs; an inline shell alias (`!...`) cannot be judged and
-# is blocked.
+# An alias defined inline (`-c alias.x='reset --hard' x`, also through further
+# aliases) is expanded first and judged as what it runs, except when its name
+# is a git command: git ignores such an alias and runs the command. An inline
+# shell alias (`!...`) or one from --config-env cannot be judged and is blocked.
 #
 # Words come from lib/shell-tokens.sh, which splits like a shell: quotes
 # removed, chain operators and redirects (`2>&1`, `>/dev/null`) as their own
 # tokens. A -C target gets `~`, `$VAR` and `${VAR}` expanded from the hook's
 # environment.
 #
-# Fail closed: the parser only allows what it fully understood. When the split
-# cannot be trusted (the tokenizer gave up on a quote, a `#` that shlex reads as
-# a comment and that swallows the rest, a command substitution inside quotes,
-# a backtick, a heredoc), the whole line is also judged the old way: a
-# destructive verb anywhere on it plus a -C target in a foreign worktree blocks.
+# Never less strict than the whole-line check (PR #365, decision 1B)
+# ------------------------------------------------------------------
+# Before #322 the hook blocked on a destructive verb anywhere on the line plus a
+# -C target in a foreign worktree. That check still runs, and the parser may
+# only overrule its block, never add an allow of its own. It overrules only
+# when the split can be trusted and every command on the line that names a
+# destructive verb is a git invocation the parser fully understood and judged
+# safe: one of the allowed forms above, a stash list/show/pop/apply/drop, a
+# verb inside the arguments of a subcommand that runs no command given on the
+# line (VERB_SAFE_SUBCOMMANDS), or a destructive subcommand aimed at a tree that
+# is not foreign. Anything else keeps the whole-line block: a verb inside one
+# quoted word (`bash -c '...'`, `eval "..."`), an unknown global option, a
+# `-c` value or an env assignment naming a verb, --git-dir/--work-tree, a git
+# call without -C, an unresolvable alias. The split cannot be trusted when the
+# tokenizer gave up on a quote, a `#` that shlex reads as a comment and that
+# swallows the rest, a command substitution inside quotes, a backtick, or a
+# heredoc.
 #
 # Scope: only cross-worktree operations. Inside your own tree these commands stay
 # untouched: that is your own work to discard, and guarding it would add friction
@@ -136,17 +150,31 @@ COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
 echo "$COMMAND" | grep -qE '(^|[^[:alnum:]_.-])git[[:space:]]' || exit 0
 echo "$COMMAND" | grep -qE -- '-C[= ]|--git-dir[= ]' || exit 0
 
-# Global options of git that take their value as the NEXT word. Any other word
-# starting with `-` before the subcommand is a flag or carries its value after
-# `=`; -C is handled separately because it sets the target.
-GLOBAL_OPTS_WITH_VALUE=' -c --git-dir --work-tree --namespace --config-env --super-prefix --list-cmds '
+# Global options of git that take their value as the NEXT word, or after `=`.
+# -C, -c, --config-env, --git-dir and --work-tree are handled separately.
+GLOBAL_OPTS_WITH_VALUE=' --namespace --super-prefix --list-cmds --attr-source '
+
+# Global options of git that take no value. Any other word starting with `-`
+# before the subcommand is not understood, so the parser cannot overrule the
+# whole-line check for it.
+GLOBAL_FLAGS=' -p --paginate -P --no-pager --bare --no-replace-objects --no-lazy-fetch --no-optional-locks --no-advice --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs '
+
+# Subcommands whose arguments may name a destructive verb as a path, pattern or
+# message (#125) and that run no command given on the line. Only for these may a
+# verb in the arguments overrule the whole-line check (`rebase -x '...'`,
+# `bisect run ...` and `fetch --upload-pack=...` run one and are left out).
+VERB_SAFE_SUBCOMMANDS=' add blame branch cat-file commit describe diff grep log ls-files ls-tree mv rev-list rev-parse shortlog show status tag '
+
+# Marks an alias defined through --config-env: its body is in an environment
+# variable of the shell, which the hook cannot see.
+UNKNOWN_ALIAS=$'\x01'
 
 # Subcommands that can discard work; any other subcommand is allowed without
 # resolving the target, which saves the git calls of foreign_root.
 DESTRUCTIVE_CANDIDATES=' checkout switch restore reset clean stash read-tree checkout-index worktree '
 
-# The whole-line verdict for a command the parser could not fully understand
-# (see "Fail closed" above): any of these words anywhere on the line.
+# The whole-line check (see "Never less strict" above): any of these words
+# anywhere on the line. A superset of the regex the hook used before #322.
 FALLBACK_DESTRUCTIVE_RE='(checkout[[:space:]]+--|checkout[[:space:]]+-f|checkout-index\b|restore\b|reset\b|clean\b|stash\b|worktree[[:space:]]+remove\b)'
 
 # A `$NAME` or `${NAME}` reference, with the text before and after it.
@@ -297,9 +325,21 @@ subcommand_is_destructive() { # target-root subcommand args...
         read-tree) read_tree_is_destructive "$@" ;;
         # Without force both refuse to overwrite local changes.
         checkout-index) force_flag_given "$@" ;;
-        worktree) [ "${1:-}" = remove ] && force_flag_given "${@:2}" ;;
+        # `worktree remove` is judged by judge_worktree_remove: what it removes
+        # is its argument, not the -C tree.
         *) return 1 ;;
     esac
+}
+
+has_destructive_verb() { # text: does it hold a verb of the whole-line check?
+    printf '%s\n' "$1" | grep -qE "$FALLBACK_DESTRUCTIVE_RE"
+}
+
+GIT_COMMANDS=""
+is_git_command() { # name: is it a git command, which an alias cannot shadow?
+    [ -n "$GIT_COMMANDS" ] || GIT_COMMANDS=" $(git --list-cmds=builtins,main 2>/dev/null | tr '\n' ' ') "
+    case "$GIT_COMMANDS" in *" $1 "*) return 0 ;; esac
+    return 1
 }
 
 # --- Restoring a stash raised in another worktree ---------------------------
@@ -445,9 +485,43 @@ EOF
     exit 2
 }
 
+judge_worktree_remove() { # -C target, args after `remove`
+    # `worktree remove --force <wt>` deletes <wt> with its uncommitted work.
+    # Without force git refuses a dirty tree, so nothing is lost.
+    local base=$1; shift
+    force_flag_given "$@" || return 0
+    local a arg="" path ddash=0 line
+    for a in "$@"; do
+        if [ $ddash -eq 0 ]; then
+            case "$a" in --) ddash=1; continue ;; -*) continue ;; esac
+        fi
+        arg=$a; break
+    done
+    [ -n "$arg" ] || return 0
+    path=$(expand_path "$arg")
+    case "$path" in /*) ;; *) path=$base/$path ;; esac
+    local -a removed=()
+    if [ -d "$path" ]; then
+        removed=("$path")
+    else
+        # git also accepts the last path components of a worktree when unique.
+        while IFS= read -r line; do
+            case "$line" in "worktree "*/"$arg") removed+=("${line#worktree }") ;; esac
+        done < <(git -C "$base" worktree list --porcelain 2>/dev/null)
+    fi
+    for path in "${removed[@]}"; do
+        foreign_root "$path" && block_foreign "$FOREIGN_ROOT" "worktree remove --force"
+    done
+    return 0
+}
+
+# Set by judge_invocation: 1 when the invocation was fully understood and judged
+# safe, so it may overrule the whole-line check (see "Never less strict" above).
+SEG_SAFE=0
+
 judge_invocation() { # words of one shell command
     local -a words=("$@")
-    local n=${#words[@]} i=0 w dir target="" sub="" kv key
+    local n=${#words[@]} i=0 w dir target="" sub="" kv key understood=1
     # Inline aliases from `-c alias.<name>=<body>`, keyed by lowercase name:
     # git config variable names are case-insensitive.
     local -A aliases=()
@@ -459,6 +533,8 @@ judge_invocation() { # words of one shell command
         i=$((i + 1))
     done
     [ "$i" -ge "$n" ] && return 0
+    # A verb before git (`GIT_PAGER='...reset...' git`) is not understood.
+    [ "$i" -gt 0 ] && has_destructive_verb "${words[*]:0:i}" && understood=0
     i=$((i + 1))
 
     # Global options up to the subcommand. Several -C options apply
@@ -475,9 +551,34 @@ judge_invocation() { # words of one shell command
                     kv=${kv#*.}
                     key=${kv%%=*}
                     aliases[${key,,}]=${kv#*=}
+                elif has_destructive_verb "$kv"; then
+                    # A command in a config value (core.pager, ...).
+                    understood=0
                 fi
                 ;;
-            -*) case "$GLOBAL_OPTS_WITH_VALUE" in *" $w "*) i=$((i + 1)) ;; esac ;;
+            --config-env|--config-env=*)
+                if [ "$w" = --config-env ]; then
+                    i=$((i + 1)); kv=${words[i]:-}
+                else
+                    kv=${w#*=}
+                fi
+                understood=0
+                if [[ "${kv,,}" == alias.*=* ]]; then
+                    kv=${kv#*.}
+                    key=${kv%%=*}
+                    aliases[${key,,}]=$UNKNOWN_ALIAS
+                fi
+                ;;
+            # Another tree than the -C one; the hook does not judge it.
+            --git-dir|--work-tree) i=$((i + 1)); understood=0 ;;
+            --git-dir=*|--work-tree=*) understood=0 ;;
+            -*)
+                case "$GLOBAL_OPTS_WITH_VALUE" in
+                    *" $w "*) i=$((i + 1)) ;;
+                    *" ${w%%=*} "*) ;;
+                    *) case "$GLOBAL_FLAGS" in *" $w "*) ;; *) understood=0 ;; esac ;;
+                esac
+                ;;
             *) sub=$w; i=$((i + 1)); break ;;
         esac
         if [ -n "$dir" ]; then
@@ -493,36 +594,80 @@ judge_invocation() { # words of one shell command
 
     local -a args=("${words[@]:i}")
 
-    # An inline alias runs its body instead of the name: judge the body. A
-    # shell alias (`!...`) runs arbitrary commands this hook cannot judge, so
-    # in a foreign worktree it is blocked.
-    local body=${aliases[${sub,,}]:-} shell_alias=0
-    if [ -n "$body" ]; then
-        if [ "${body#!}" != "$body" ]; then
+    # An inline alias runs its body instead of the name: judge the body, and
+    # the body of an alias it names in turn. git ignores an alias whose name is
+    # a git command. A shell alias (`!...`) or one from --config-env runs
+    # something this hook cannot judge, so in a foreign worktree it is blocked.
+    local body shell_alias=0 k
+    local -a expansion=()
+    while [ -n "${aliases[${sub,,}]:-}" ] && ! is_git_command "$sub"; do
+        k=${sub,,}
+        body=${aliases[$k]}
+        if [ "$body" = "$UNKNOWN_ALIAS" ] || [ "${body#!}" != "$body" ]; then
             shell_alias=1
-        else
-            local -a expansion=()
-            read -ra expansion <<< "$body"
-            sub=${expansion[0]:-}
-            args=("${expansion[@]:1}" "${args[@]}")
+            understood=0
+            break
         fi
-    fi
+        # git refuses an alias loop; dropping each expanded alias ends one here.
+        unset 'aliases[$k]'
+        read -ra expansion <<< "$body"
+        sub=${expansion[0]:-}
+        args=("${expansion[@]:1}" "${args[@]}")
+    done
 
     if [ "$sub" = stash ] && [ $shell_alias -eq 0 ]; then
         case "${args[0]:-}" in
-            list|show) return 0 ;;
-            pop|apply|drop) check_stash_origin "$target" "${args[@]:1}"; return 0 ;;
+            list|show) SEG_SAFE=$understood; return 0 ;;
+            pop|apply|drop)
+                check_stash_origin "$target" "${args[@]:1}"
+                [ -n "$target" ] && SEG_SAFE=$understood
+                return 0
+                ;;
         esac
     fi
 
+    # Without -C git acts on the shell's cwd, which the hook does not know.
     [ -z "$target" ] && return 0
     # Decide on the subcommand before resolving the target: most `git -C`
     # calls (log, status, diff) never need the git calls of foreign_root.
-    [ $shell_alias -eq 1 ] || case "$DESTRUCTIVE_CANDIDATES" in *" $sub "*) ;; *) return 0 ;; esac
-    foreign_root "$target" || return 0
+    if [ $shell_alias -eq 0 ]; then
+        case "$VERB_SAFE_SUBCOMMANDS" in
+            *" $sub "*)
+                # grep -O/--open-files-in-pager runs the command it is given.
+                [ "$sub" = grep ] && for k in "${args[@]}"; do
+                    case "$k" in --) break ;; --o*|-O*|-[!-]*O*) understood=0 ;; esac
+                done
+                SEG_SAFE=$understood
+                return 0
+                ;;
+        esac
+        # Any other subcommand outside the candidates is allowed by the parser
+        # but not judged safe: the whole-line check keeps its say.
+        case "$DESTRUCTIVE_CANDIDATES" in *" $sub "*) ;; *) return 0 ;; esac
+        if [ "$sub" = worktree ] && [ "${args[0]:-}" = remove ]; then
+            judge_worktree_remove "$target" "${args[@]:1}"
+            SEG_SAFE=$understood
+            return 0
+        fi
+    fi
+    if ! foreign_root "$target"; then
+        SEG_SAFE=$understood
+        return 0
+    fi
     [ $shell_alias -eq 1 ] && block_foreign "$FOREIGN_ROOT" "$sub (inline shell alias)"
     subcommand_is_destructive "$FOREIGN_ROOT" "$sub" "${args[@]}" && block_foreign "$FOREIGN_ROOT" "$sub"
+    SEG_SAFE=$understood
     return 0
+}
+
+# Set when a command on the line names a destructive verb and judge_invocation
+# did not judge it safe: the whole-line check then decides.
+UNEXPLAINED=0
+
+judge_segment() { # words of one shell command
+    SEG_SAFE=0
+    judge_invocation "$@"
+    [ "$SEG_SAFE" = 1 ] || ! has_destructive_verb "$*" || UNEXPLAINED=1
 }
 
 # Is fd number $1 written glued to a redirect (`2>x`) and never apart from one
@@ -533,8 +678,8 @@ fd_glued_to_redirect() { # digit
     [[ "$COMMAND" =~ $glued ]] && ! [[ "$COMMAND" =~ $spaced ]]
 }
 
-# Fail-closed verdict for a line the parser could not fully understand: the
-# whole-line check from before #322. Every -C target on the line is resolved;
+# The whole-line check from before #322, for a line the parser could not fully
+# understand or judge safe (see "Never less strict" above). Every -C target on the line is resolved;
 # one in a foreign worktree with a destructive verb anywhere on the line blocks.
 judge_whole_line() {
     echo "$COMMAND" | grep -qE "$FALLBACK_DESTRUCTIVE_RE" || return 0
@@ -578,7 +723,7 @@ for tok in "${TOKENS[@]}" ';'; do
     if [[ "$tok" == *[\;\(\)]* || ! "$tok" =~ [\<\>] ]]; then
         # Chain operator(s), possibly clustered (`);`, `)>`, `<(`): the
         # command ends here.
-        [ ${#SEGMENT[@]} -gt 0 ] && judge_invocation "${SEGMENT[@]}"
+        [ ${#SEGMENT[@]} -gt 0 ] && judge_segment "${SEGMENT[@]}"
         SEGMENT=()
         # A redirect after the last `;`, `(` or `)` (`)>/dev/null`) still
         # takes the next word as its target.
@@ -594,6 +739,8 @@ for tok in "${TOKENS[@]}" ';'; do
     fi
 done
 
-split_is_uncertain && judge_whole_line
+if [ "$UNEXPLAINED" = 1 ] || split_is_uncertain; then
+    judge_whole_line
+fi
 
 exit 0
