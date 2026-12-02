@@ -34,16 +34,18 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 TODAY=$(date +%F)
 
-# A fake gh: `pr list` finds no PR, `pr create` answers with a PR URL. The
-# base lookup of publish (`--json baseRefName`) answers $GH_PR_BASE_JSON when
-# set. Every call is appended to $GH_LOG, one line per call.
+# A fake gh: `pr list` finds no PR, `pr create` answers with a PR URL, or
+# fails when $GH_CREATE_FAILS is set. The base lookup of publish (`--json
+# baseRefName`) answers $GH_PR_BASE_JSON when set. Every call is appended to
+# $GH_LOG, one line per call.
 mkdir -p "$T/fakebin"
 cat > "$T/fakebin/gh" <<'FAKE_GH'
 #!/bin/bash
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
     "pr list")   case "$*" in *baseRefName*) echo "${GH_PR_BASE_JSON:-[]}" ;; *) echo "[]" ;; esac ;;
-    "pr create") echo "https://github.com/acme/shop/pull/41" ;;
+    "pr create") [[ -z "${GH_CREATE_FAILS:-}" ]] || { echo "fake gh: HTTP 502" >&2; exit 1; }
+                 echo "https://github.com/acme/shop/pull/41" ;;
     *)           echo "fake gh: unexpected call: $*" >&2; exit 1 ;;
 esac
 FAKE_GH
@@ -247,15 +249,32 @@ git -C "$T/site-seed" push -q "$T/site.git" "$J9" 2>/dev/null
 WT9=$(field "$(run "$R9" prepare ignored --join "$J9")" WORKTREE)
 : > "$GH_LOG"
 check "a join without a new commit exits 1" "1" \
-    "$(status_of "$R9" publish "$WT9" --title t --body-file "$T/body6.md")"
+    "$(GH_PR_BASE_JSON='[{"baseRefName":"main"}]' status_of "$R9" publish "$WT9" --title t --body-file "$T/body6.md")"
 check "and says there is nothing to publish" "yes" "$(contains "$(cat "$T/stderr")" "nothing to publish")"
-check "and reaches no gh" "" "$(cat "$GH_LOG")"
+check "and leaves the open PR alone" "no" "$(grep -qE 'pr (create|edit)' "$GH_LOG" && echo yes || echo no)"
 git -C "$WT9" commit -q --allow-empty -m "retro: capture more docs notes"
 OUT=$(GH_PR_BASE_JSON='[{"baseRefName":"main"}]' run "$R9" publish "$WT9" --title t --body-file "$T/body6.md")
 check "publish with a new commit exits 0" "0" "$?"
 check "the PR keeps the open PR's base, not develop" "yes" \
     "$(contains "$(cat "$GH_LOG")" "--base main --body-file")"
 check "and none goes to develop" "no" "$(contains "$(cat "$GH_LOG")" "--base develop")"
+
+echo "== 10. publish again after the push went through and the PR did not =="
+R10=$(make_repo shop10 main develop)
+WT10=$(field "$(run "$R10" prepare retry-notes)" WORKTREE)
+git -C "$WT10" commit -q --allow-empty -m "retro: capture retry notes"
+BRANCH10=$(git -C "$WT10" branch --show-current)
+check "a failing gh pr create exits 1" "1" \
+    "$(GH_CREATE_FAILS=1 status_of "$R10" publish "$WT10" --title t --body-file "$T/body6.md")"
+check "after the branch reached origin" "$(git -C "$WT10" rev-parse HEAD)" \
+    "$(git -C "$T/shop10.git" rev-parse --verify -q "refs/heads/$BRANCH10")"
+check "and the worktree is kept" "yes" "$([[ -d "$WT10" ]] && echo yes || echo no)"
+# No open PR for the branch: its commits are still unpublished, not "nothing".
+: > "$GH_LOG"
+OUT=$(run "$R10" publish "$WT10" --title t --body-file "$T/body6.md")
+check "the retry exits 0" "0" "$?"
+check "and opens the PR to develop" "yes" "$(contains "$(cat "$GH_LOG")" "pr create --title t --base develop")"
+check "and removes the worktree" "$WT10" "$(field "$OUT" REMOVED)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

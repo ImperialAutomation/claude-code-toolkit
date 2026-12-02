@@ -450,7 +450,8 @@ group that has proposals, all in one call. A group without proposals is not aske
 | Project docs | CLAUDE.md, `docs/development/`, `scripts/` | Apply all as PR (Recommended) / Choose per item / Skip |
 | Toolkit issues and comments | issues and comments from Phase 3b | Create all / Choose per item / Skip |
 
-Each option's description says what it will do in this retro ("write 2 memory files,
+"Choose per item" is offered only for a group with 2 or more proposals: for a single
+proposal, "Apply all" and "Skip" already decide it. Each option's description says what it will do in this retro ("write 2 memory files,
 update `MEMORY.md`"), so the question stands on its own without the summary in view.
 The free-text "Other" answer stays available on every question: read it as a
 correction for that group ("apply, but leave out the line about X"), apply it, and ask
@@ -458,9 +459,10 @@ again only when it is ambiguous.
 
 **Choose per item** gets a follow-up call per group that chose it, one group after the
 other: `multiSelect` questions whose options are that group's proposals, one-line
-label each, and the user ticks the ones to apply. A question holds at most 4 options
-and a call at most 4 questions, so split the group into chunks of 4 (headers like
-`Memory 1/2`), up to 16 items per call. Name any items beyond 16 in the last
+label each, and the user ticks the ones to apply. A question holds 2 to 4 options and
+a call at most 4 questions, so split the group into as few chunks as fit 4 options,
+sized as evenly as possible (5 items: 3 + 2, never 4 + 1), with headers like
+`Memory 1/2`; up to 16 items per call. Name any items beyond 16 in the last
 question's text; they are applied only when the "Other" answer names them. **An item
 that is not ticked is not applied**: an empty answer never means "apply".
 
@@ -470,6 +472,13 @@ Only what was approved, in this order:
 
 **Memory files.** Write them directly with Write/Edit. Memory is not a git repository:
 no branch, no commit.
+
+**Toolkit issues and comments.** As in "For toolkit candidates" and Phase 3b, each
+body scanned before it is published. They come before the project docs because a new
+issue's follow-up note ("Replace with the toolkit version once toolkit issue
+<owner>/<repo>#N is merged") needs its number and is written into the project docs
+below, in the same PR. When the project docs group was skipped, list each note with
+its target file in the final report instead; never write it in the current tree.
 
 **Project docs.** Never committed on the checked-out branch or the base branch, and
 never in the live toolkit checkout. Always through `retro-pr.sh` (`--help` for exit
@@ -485,7 +494,8 @@ codes), in three steps:
    the checked-out one the proposals were drafted against. Before writing, take the
    before-numbers there: `~/.claude/bin/claude-md-index-report.sh <worktree>` and
    `~/.claude/bin/doc-budget-check.sh <worktree>/docs/`. Read each target file in the
-   worktree and apply the approved change to that version; when it does not fit
+   worktree and apply the approved change, plus the follow-up note of each toolkit
+   issue created above, to that version; when it does not fit
    (section missing, text changed), say so and ask before adapting it. Write with
    absolute paths only, then run both commands again for the after-numbers. The
    numbers in the PR body are these, not the Phase 4 estimate. (Memory files are
@@ -500,9 +510,6 @@ codes), in three steps:
    branch stays on origin. Report its `PR_URL:`. A joined branch with an open PR gets
    that PR back, with its title and body replaced by yours: read the open PR's body
    first and write one that covers the whole branch.
-
-**Toolkit issues and comments.** As in "For toolkit candidates" and Phase 3b, each
-body scanned before it is published.
 
 Commit message format:
 

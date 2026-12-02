@@ -32,9 +32,10 @@
 #
 # publish
 #   Refuses a worktree with uncommitted changes or no new commits: none ahead
-#   of origin/<branch> when the branch is on origin already, otherwise none
-#   ahead of origin/<base>. Pushes the branch and opens a PR (reusing an open
-#   one) through git-push-pr-merge.sh --no-merge, so nothing is merged. Then
+#   of origin/<branch> when the branch has an open PR, otherwise none ahead of
+#   origin/<base> (so a publish whose push went through but whose PR did not
+#   can be run again). Pushes the branch and opens a PR (reusing an open one)
+#   through git-push-pr-merge.sh --no-merge, so nothing is merged. Then
 #   removes the worktree. The branch stays, locally and on origin. The PR goes
 #   to the base of the branch's open PR when it has one, otherwise to <base>.
 #
@@ -227,22 +228,27 @@ publish() {
 
     base=$(fetch_base "$root") || exit 1
 
-    # A branch on origin (joined, or pushed before) already carries published
-    # commits; only the ones on top of them are new.
+    # A branch on origin with an open PR (joined) already carries published
+    # commits; only the ones on top of them are new. That PR keeps its own base:
+    # the base rule may answer differently now (develop created since), and
+    # git-push-pr-merge.sh reuses a PR only against the base it is given. A
+    # branch on origin without an open PR (an earlier publish pushed, then gh
+    # failed) has no PR yet, so it counts against the base like a new one.
+    # Without an answer from gh the stricter origin/<branch> holds.
     since="origin/$base"
-    has_ref "$root" "refs/remotes/origin/$branch" && since="origin/$branch"
+    if has_ref "$root" "refs/remotes/origin/$branch"; then
+        since="origin/$branch"
+        if pr_json=$(cd "$root" && gh pr list --head "$branch" --state open --json baseRefName 2>/dev/null); then
+            pr_base=$(jq -r '.[0].baseRefName // empty' <<< "$pr_json" 2>/dev/null)
+            if [[ -n "$pr_base" ]]; then
+                base="$pr_base"
+            else
+                since="origin/$base"
+            fi
+        fi
+    fi
     ahead=$(git -C "$root" rev-list --count "$since..HEAD" 2>/dev/null) || die "cannot compare $branch with $since"
     [[ "$ahead" -gt 0 ]] || die "nothing to publish: $branch has no commits ahead of $since"
-
-    # Such a branch's open PR keeps its own base: the base rule may answer
-    # differently now (develop created since), and git-push-pr-merge.sh reuses a
-    # PR only against the base it is given. Without an answer from gh the rule
-    # holds.
-    if [[ "$since" == "origin/$branch" ]]; then
-        pr_json=$(cd "$root" && gh pr list --head "$branch" --state open --json baseRefName 2>/dev/null) \
-            && pr_base=$(jq -r '.[0].baseRefName // empty' <<< "$pr_json" 2>/dev/null) \
-            && [[ -n "$pr_base" ]] && base="$pr_base"
-    fi
 
     out=$("$BIN_DIR/git-push-pr-merge.sh" --repo "$root" --base "$base" --title "$title" \
         --body-file "$body" --no-merge)
