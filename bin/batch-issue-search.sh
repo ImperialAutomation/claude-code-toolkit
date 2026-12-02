@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# batch-issue-search.sh — search GitHub issues with several queries in one call.
+# batch-issue-search.sh: search GitHub issues with several queries in one call.
 #
 # Replaces the duplicate-check loop
 #   for q in "a" "b"; do gh issue list --search "$q" ...; done
@@ -15,13 +15,18 @@
 #            current directory
 #   --state  default all: a duplicate check needs the closed issues too
 #   --limit  hits per query, default 10
+#   --       ends the options; only needed before a query that starts with
+#            `--`. A query with a single leading `-` (a negation qualifier
+#            such as -label:wontfix) is taken as a query as it is.
 #
 # Output:
 #   One group per query, in argument order: a `== <query>` header, then one
 #   line per hit, `#N STATE title`, or `(no hits)`.
 #   Then `== Summary`: every matched issue once, with the queries that found
 #   it, the issue found by most queries first. That one is the likeliest
-#   duplicate. With no hits at all the summary says `no matches`.
+#   duplicate. With no hits at all the summary says `no matches`, but only
+#   when every search ran: when gh failed for some or all queries, it says
+#   so instead, so a failed search never reads as "no duplicates".
 #
 # Exit codes:
 #   0  every search ran (zero hits is an answer, not an error)
@@ -41,7 +46,7 @@ REPO_ARGS=()
 QUERIES=()
 
 usage() {
-  echo "usage: $(basename "$0") [--repo <owner/repo>] [--state open|closed|all] [--limit N] <query> [query...]" >&2
+  echo "usage: $(basename "$0") [--repo <owner/repo>] [--state open|closed|all] [--limit N] [--] <query> [query...]" >&2
   exit 2
 }
 
@@ -67,7 +72,9 @@ while [[ $# -gt 0 ]]; do
       LIMIT="$2"; shift 2 ;;
     -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     --) shift; QUERIES+=("$@"); break ;;
-    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    # A single leading `-` is a GitHub negation qualifier (-label:wontfix),
+    # not an option of this script.
+    --*) echo "unknown option: $1 (put -- before a query that starts with --)" >&2; exit 2 ;;
     *) QUERIES+=("$1"); shift ;;
   esac
 done
@@ -75,6 +82,7 @@ done
 [[ ${#QUERIES[@]} -gt 0 ]] || usage
 
 FAILED=0
+FAILED_COUNT=0
 declare -A FOUND_BY=()   # issue number -> "q1", "q2"
 declare -A HIT_COUNT=()  # issue number -> how many queries found it
 declare -A LINE_OF=()    # issue number -> "#N STATE title"
@@ -85,12 +93,14 @@ for query in "${QUERIES[@]}"; do
       --search "$query" --json number,state,title); then
     echo "(gh failed)"
     FAILED=1
+    FAILED_COUNT=$(( FAILED_COUNT + 1 ))
     continue
   fi
   # number<TAB>"#N STATE title" per hit; titles cannot hold a newline.
   if ! lines=$(jq -r '.[] | "\(.number)\t#\(.number) \(.state) \(.title)"' <<< "$json"); then
     echo "(unreadable gh output)"
     FAILED=1
+    FAILED_COUNT=$(( FAILED_COUNT + 1 ))
     continue
   fi
   if [[ -z "$lines" ]]; then
@@ -106,7 +116,11 @@ for query in "${QUERIES[@]}"; do
 done
 
 echo "== Summary"
-if [[ ${#HIT_COUNT[@]} -eq 0 ]]; then
+if [[ ${#HIT_COUNT[@]} -eq 0 && $FAILED_COUNT -eq ${#QUERIES[@]} ]]; then
+  echo "no results: every search failed, so this says nothing about duplicates"
+elif [[ ${#HIT_COUNT[@]} -eq 0 && $FAILED_COUNT -gt 0 ]]; then
+  echo "no matches in the searches that ran; $FAILED_COUNT of ${#QUERIES[@]} failed"
+elif [[ ${#HIT_COUNT[@]} -eq 0 ]]; then
   echo "no matches"
 else
   # Most queries first, then by issue number.

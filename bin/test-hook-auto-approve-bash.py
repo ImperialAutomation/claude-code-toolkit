@@ -1037,6 +1037,29 @@ check(
     ),
 )
 
+check(
+    "for-search: short -R/-s/-L with fixed values are detected",
+    hook.command_has_for_issue_search_loop(
+        'for q in a b; do gh issue list -R o/r -s open -L 5 -S "${q}"; done'
+    ),
+)
+
+# Loops the wrapper cannot replace keep their prompt instead of a dead-end deny.
+for label, loop in (
+    ("a loop over repos", 'for r in a/x b/y; do gh issue list -R "$r" --search is:open; done'),
+    ("a loop over states", 'for s in open closed; do gh issue list --state "$s" --search x; done'),
+    ("a --label filter", 'for q in a b; do gh issue list --label bug --search "$q"; done'),
+    ("an --author filter", 'for q in a b; do gh issue list --author me --search "$q"; done'),
+    ("custom --json fields", 'for q in a b; do gh issue list --search "$q" --json number,labels; done'),
+    ("a --jq filter", 'for q in a b; do gh issue list --search "$q" --json number --jq .[]; done'),
+    ("a search without the loop variable", "for q in a b; do gh issue list --search fixed; done"),
+    ("a state the wrapper rejects", 'for q in a b; do gh issue list --state merged --search "$q"; done'),
+):
+    check(
+        f"for-search: {label} is NOT matched",
+        not hook.command_has_for_issue_search_loop(loop),
+    )
+
 # The `done` boundary is load-bearing: a search AFTER the loop is not in its body.
 check(
     "for-search: a search after `done` is not inside the loop body",
@@ -1073,6 +1096,10 @@ check(
 check(
     "for-search: the hint spells out the argument form",
     reason is not None and "<query>" in reason and "--state" in reason,
+)
+check(
+    "for-search: the hint names `--` for a query that starts with `-`",
+    reason is not None and "`--`" in reason,
 )
 check("for-search: hook still exits 0", rc == 0)
 

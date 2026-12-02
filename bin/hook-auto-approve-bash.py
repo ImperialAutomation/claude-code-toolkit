@@ -1311,34 +1311,94 @@ def command_has_until_sleep_wait_loop(command):
 # starts with `for`, so permission matching never sees `gh` and every such check
 # prompts. batch-issue-search.sh runs the same searches as one command (#345).
 #
-# Only a loop whose body runs `gh issue list` with a search is matched: other
-# `for` loops have no wrapper that replaces them, and a hint naming the wrong
-# tool is worse than the prompt.
+# Only a loop the wrapper can replace one-for-one is matched: the loop variable
+# is the search query, and every other option is one batch-issue-search.sh
+# takes with a fixed value. Other `for` loops (over repos, states, labels, or
+# with output options the wrapper does not have) have no wrapper that replaces
+# them, and a hint naming the wrong tool is worse than the prompt.
 
-_ISSUE_SEARCH_FLAGS = ("--search", "-S")
+# Every `gh issue list` option the wrapper has an equivalent for, short form
+# mapped to its long form.
+_ISSUE_SEARCH_OPTIONS = {
+    "--search": "--search",
+    "-S": "--search",
+    "--repo": "--repo",
+    "-R": "--repo",
+    "--state": "--state",
+    "-s": "--state",
+    "--limit": "--limit",
+    "-L": "--limit",
+    "--json": "--json",
+}
+_ISSUE_SEARCH_STATES = ("open", "closed", "all")
+# The wrapper prints `#N STATE title`; a loop asking for other fields wants
+# output the wrapper does not give.
+_ISSUE_SEARCH_JSON_FIELDS = frozenset(("number", "state", "title"))
 
 
-def _is_gh_issue_search(tokens):
-    """True for `gh issue list ... --search|-S <query>` (also `--search=<q>`)."""
+def _issue_search_option_values(tokens):
+    """Map each option of `gh issue list <tokens>` to its value.
+
+    Returns None when an option or positional argument is one the wrapper has
+    no equivalent for, or when an option is given twice.
+    """
+    values = {}
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.startswith("--") and "=" in token:
+            flag, value = token.split("=", 1)
+            index += 1
+        elif index + 1 < len(tokens):
+            flag, value = token, tokens[index + 1]
+            index += 2
+        else:
+            return None
+        flag = _ISSUE_SEARCH_OPTIONS.get(flag)
+        if flag is None or flag in values:
+            return None
+        values[flag] = value
+    return values
+
+
+def _is_replaceable_issue_search(tokens, loop_var):
+    """True for `gh issue list --search <query with $loop_var>` whose other
+    options are fixed values batch-issue-search.sh accepts."""
     tokens = strip_rtk_prefix(strip_env_prefix(tokens))
     if tokens[:3] != ["gh", "issue", "list"]:
         return False
-    return any(
-        token in _ISSUE_SEARCH_FLAGS or token.startswith("--search=")
-        for token in tokens[3:]
-    )
+    values = _issue_search_option_values(tokens[3:])
+    if values is None or "--search" not in values:
+        return False
+    if f"${loop_var}" not in values["--search"] and (
+        f"${{{loop_var}}}" not in values["--search"]
+    ):
+        return False
+    fixed = [values.get(flag, "") for flag in ("--repo", "--state", "--limit", "--json")]
+    if any("$" in value for value in fixed):
+        return False
+    if "--state" in values and values["--state"] not in _ISSUE_SEARCH_STATES:
+        return False
+    limit = values.get("--limit", "1")
+    if not limit.isdigit() or int(limit) == 0:
+        return False
+    if "--json" in values and not set(values["--json"].split(",")) <= (
+        _ISSUE_SEARCH_JSON_FIELDS
+    ):
+        return False
+    return True
 
 
-def _loop_body_has_issue_search(segments, start):
-    """True if the loop body starting at `segments[start]` runs a gh issue
-    search before the `done` that closes it. Same body walk as
+def _loop_body_has_issue_search(segments, start, loop_var):
+    """True if the loop body starting at `segments[start]` runs a replaceable
+    gh issue search before the `done` that closes it. Same body walk as
     _loop_body_sleeps."""
     for index in range(start, len(segments)):
         tokens = segments[index]
         body = tokens[1:] if index == start and tokens[:1] == ["do"] else tokens
         if body[:1] == ["done"]:
             return False
-        if _is_gh_issue_search(body):
+        if _is_replaceable_issue_search(body, loop_var):
             return True
         if "done" in body:
             return False
@@ -1357,9 +1417,10 @@ def command_has_for_issue_search_loop(command):
         return False
 
     for index, tokens in enumerate(segments):
-        if tokens[:1] != ["for"]:
+        # `for <var> in <words>`; the C-style `for ((...))` has no loop word.
+        if tokens[:1] != ["for"] or len(tokens) < 3 or tokens[2] != "in":
             continue
-        if _loop_body_has_issue_search(segments, index + 1):
+        if _loop_body_has_issue_search(segments, index + 1, tokens[1]):
             return True
 
     return False
@@ -1620,7 +1681,9 @@ def main():
                     "with `for`, so permission matching never sees `gh` and it "
                     "prompts every time. Use ~/.claude/bin/batch-issue-search.sh "
                     "[--repo <owner/repo>] [--state open|closed|all] [--limit N] "
-                    "<query> [query...] instead: one call for all queries, "
+                    "[--] <query> [query...] instead (a negation query such as "
+                    "-label:wontfix is taken as it is; put `--` before a query "
+                    "that starts with `--`): one call for all queries, "
                     "grouped per query, with a summary of the issues several "
                     "queries found (the likeliest duplicates). It defaults to "
                     "--state all and matches Bash(~/.claude/bin/*)."

@@ -82,6 +82,7 @@ run --help
 check "--help exits 0" "0" "$RC"
 check "--help prints usage" "yes" "$(contains "$OUT" "sage")"
 check "--help names --state" "yes" "$(contains "$OUT" "--state")"
+check "--help has no em-dash" "no" "$(contains "$OUT" "—")"
 check "--help calls no gh" "no" "$([[ -e "$STUB/calls" ]] && echo yes || echo no)"
 run
 check "no query: exit 2" "2" "$RC"
@@ -144,6 +145,11 @@ reset_stub
 run -- --looks-like-option
 CALL=$(paste -sd ' ' "$STUB/calls")
 check "-- ends options" "yes" "$(contains "$CALL" "--search --looks-like-option")"
+reset_stub
+run -label:wontfix login
+CALL=$(paste -sd ' ' "$STUB/calls")
+check "a negation query is a query, not an option: exit 0" "0" "$RC"
+check "a negation query is passed to gh" "yes" "$(contains "$CALL" "--search -label:wontfix")"
 
 echo "== 4. a failing gh =="
 reset_stub
@@ -152,6 +158,9 @@ run "a" "b"
 check "non-zero exit" "1" "$RC"
 check "gh stderr visible" "yes" "$(contains "$ERR" "gh: network down")"
 check "every query still tried" "2" "$(grep -c '^--- call' "$STUB/calls")"
+SUMMARY=$(awk '/^== Summary/{f=1; next} f' <<< "$OUT")
+check "all searches failed: summary does not claim no matches" "no" "$(contains "$SUMMARY" "no matches")"
+check "all searches failed: summary says so" "yes" "$(contains "$SUMMARY" "every search failed")"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"
