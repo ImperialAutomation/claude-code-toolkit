@@ -56,6 +56,50 @@ check 2 "clean -fd in sibling worktree"         "git -C $BASE/wt clean -fd"
 check 2 "bare stash in sibling worktree"        "git -C $BASE/wt stash"
 check 2 "destructive command later in a chain"  "cd /tmp && git -C $BASE/wt reset --hard"
 
+# --- A long option after `checkout` is not a path separator (#322) ----------
+#
+# `checkout --no-track -b <branch> <base>` only creates a branch; git refuses a
+# path argument next to -b/-B/--orphan/--detach, so it cannot restore files.
+check 0 "checkout --no-track -b (implement start)" \
+  "git -C $BASE/wt checkout --no-track -b issue-1-x origin/develop"
+check 0 "checkout -b ... --no-track (option after -b)" \
+  "git -C $BASE/wt checkout -b issue-1-x --no-track origin/develop"
+check 0 "checkout --track -b"                   "git -C $BASE/wt checkout --track -b issue-1-x origin/develop"
+check 0 "checkout --quiet -B"                   "git -C $BASE/wt checkout --quiet -B issue-1-x origin/develop"
+check 0 "checkout --detach"                     "git -C $BASE/wt checkout --detach origin/develop"
+check 0 "checkout --orphan"                     "git -C $BASE/wt checkout --orphan x"
+check 0 "branch start followed by a safe command" \
+  "git -C $BASE/wt checkout --no-track -b issue-1-x origin/develop && git -C $BASE/wt status"
+
+# Still blocked: everything the whole-line check blocked apart from the branch
+# start above. Each of these is also blocked by main's hook before #322.
+check 2 "checkout --force"                      "git -C $BASE/wt checkout --force"
+check 2 "checkout --quiet -f"                   "git -C $BASE/wt checkout --quiet -f"
+check 2 "checkout --quiet <path> (no branch mode)" "git -C $BASE/wt checkout --quiet f.txt"
+check 2 "checkout --quiet <ref> -- <path>"      "git -C $BASE/wt checkout --quiet HEAD -- f.txt"
+check 2 "checkout --no-track -b with a bare --" \
+  "git -C $BASE/wt checkout --no-track -b x origin/develop -- f.txt"
+check 2 "checkout --merge -b (option not on the safe list)" \
+  "git -C $BASE/wt checkout --merge -b x origin/develop"
+check 2 "checkout --detach ."                   "git -C $BASE/wt checkout --detach ."
+check 2 "checkout --no-track -b with an expansion" \
+  "git -C $BASE/wt checkout --no-track -b \"\$B\" origin/develop"
+check 2 "branch start chained with reset --hard" \
+  "git -C $BASE/wt checkout --no-track -b x origin/develop && git -C $BASE/wt reset --hard"
+check 2 "branch start fed by xargs" \
+  "echo f.txt | xargs git -C $BASE/wt checkout --no-track -b x"
+
+# Regressions found in review of the earlier, full parser for #322 (PR #365):
+# inputs it allowed while this whole-line check blocks them.
+check 2 "xargs appends paths to checkout --" \
+  "git -C $BASE/wt ls-files -m | xargs git -C $BASE/wt checkout --"
+check 2 "empty alias key before a reset" \
+  "git -c alias.=x status; git -C $BASE/wt reset --hard"
+check 2 "read-tree --reset"                     "git -C $BASE/wt read-tree --reset HEAD"
+check 2 "reset inside a process substitution" \
+  "git -C $BASE/wt status > >(git -C $BASE/wt reset --hard)"
+check 2 "env -C <wt> git reset --hard"          "env -C $BASE/wt git reset --hard"
+
 # Allowed: read-only stash verbs.
 check 0 "stash list is read-only"               "git -C $BASE/wt stash list"
 check 0 "stash show is read-only"               "git -C $BASE/wt stash show"
