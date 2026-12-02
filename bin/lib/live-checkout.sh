@@ -72,14 +72,16 @@ is_live_repo() { # [dir]
     [[ "$main" == "$live" ]]
 }
 
+# Print the branch origin/HEAD points at in the repository at <dir>, without
+# the origin/ prefix, or fail when the remote advertises none.
+origin_head_branch() { # dir
+    local head
+    head=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
+    printf '%s\n' "${head#origin/}"
+}
+
 # Print the base branch of the repository at <dir>: origin/HEAD's target when
 # the remote advertises one, otherwise main.
 live_base_branch() { # dir
-    local head
-    head=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
-    if [[ -n "$head" ]]; then
-        printf '%s\n' "${head#origin/}"
-    else
-        printf 'main\n'
-    fi
+    origin_head_branch "$1" || printf 'main\n'
 }
