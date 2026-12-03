@@ -30,44 +30,15 @@ land on another session's branch, carrying that session's staged files, and exit
 
 ### Resolving it
 
-```bash
-~/.claude/bin/git-resolve-worktree.sh --issue <N> --create <slug> <hint-if-given>
-```
+Resolving the tree and putting it on the issue branch is one procedure, shared
+with `/refine`: `~/.claude/skills/implement/references/issue-branch.md`. Read
+it now. Its Step 1 runs in Phase 1 step 1 below, its Step 2 in Phase 2 step 1.
+`<N>` is the first word of `$ARGUMENTS`, the hint its second word, if the user
+gave one.
 
-`<N>` is the issue number, the first word of `$ARGUMENTS`. `<slug>` is the short
-kebab-case summary of the issue title that the branch will carry
-(`issue-<N>-<slug>`), which is why the issue is fetched before this call.
-
-The hint is the second word of `$ARGUMENTS`, if the user gave one. It may be the
-exact name of a worktree (an exact name always wins over a longer sibling, so
-`<repo>` means the main tree, not `<repo>-dev1`), any unique substring of its
-path, or an absolute path.
-
-`--issue` is tried when no hint resolves it: it finds the worktree already on
-branch `issue-$ARGUMENTS-*`, which is how resumed work is picked up without
-anyone typing a path. On new work that branch does not exist yet — that is
-normal, and the script then simply reports the current worktree, exactly as it
-does with no arguments at all. Single-worktree projects therefore never notice
-this skill has a worktree concept.
-
-`--create` matters in one repository only: the toolkit checkout that
-`~/.claude/bin` points into, whose branch is live in every session. When the
-answer would be that tree, the script answers with the sibling worktree
-`../<repo>-<N>` instead, creating it on `issue-<N>-<slug>` from `origin/<base>`
-or reusing it when it exists. Everywhere else `--create` changes nothing.
-
-The script prints one absolute path and exits 0, or prints nothing to stdout and
-exits non-zero. Non-zero means the user's own hint was wrong or ambiguous, or
-`--create` could not make the sibling; either way its stderr says which.
-**Then stop and show them its stderr** — it lists the candidates with their
-branches. Do not pick one yourself and do not fall back to the current directory;
-an unresolved hint is a question for the user, not a guess to make.
-
-Then state the resolved path to the user, before the first commit:
-
-```
-Working in: <worktree>  [branch]
-```
+`/refine` may already have created the issue branch (it does so at the end of
+its Phase 4, and `/queue-run` before it): Step 2 then reuses it instead of
+creating a second one.
 
 ### Rules that follow from it
 
@@ -105,9 +76,10 @@ ran against.
 0. Fetch issue details: `~/.claude/bin/gh-save.sh /tmp/<project>-issue-<N>.json issue view <N> --json title,body,labels`, then use the Read tool to read it.
    Pick the branch `<slug>` from its title. `gh` finds the repository from any of
    its worktrees, so this is safe before `<worktree>` is known.
-1. **Resolve `<worktree>`** as described in the Worktree section above, and report
-   it to the user. Every path and git command in the phases below assumes this is
-   settled — do it before reading any source file, or you will read the wrong one.
+1. **Resolve `<worktree>`**: Step 1 of `references/issue-branch.md` (see the
+   Worktree section above), and report it to the user. Every path and git
+   command in the phases below assumes this is settled: do it before reading
+   any source file, or you will read the wrong one.
 2. **Check for linked Sentry issues** in the issue body:
    * Look for Sentry issue references — short IDs of the form `<PROJECT>-<PLATFORM>-<SUFFIX>`, Sentry URLs, or "Sentry Issues" sections
    * If found, note the Sentry issue IDs — these will be referenced in commit messages and the PR body for automatic resolution
@@ -152,11 +124,11 @@ for approval: the user can interrupt after seeing the plan.
 
 ## Phase 2: Branch & TDD Implementation
 
-1. Create and checkout branch in the target tree:
-   `git -C <worktree> checkout -b issue-<N>-<slug>`
-   If `<worktree>` was resolved via `--issue`, or created by `--create`, it is
-   already on that branch: check with `git -C <worktree> branch --show-current`
-   before creating it.
+1. Put the target tree on the issue branch: Step 2 of
+   `references/issue-branch.md`. It keeps a tree already on `issue-<N>-*`,
+   switches to an existing local `issue-<N>-*` branch (from `/refine`), and
+   creates `issue-<N>-<slug>` only when neither exists. Then report
+   `Working in: <worktree>  [branch]`.
 2. Before writing new code, verify your assumptions:
    * If using model attributes, confirm they exist: `grep "attribute_name" models.py`
    * If importing classes, confirm they exist: `python -c "from module import Class"`
