@@ -92,7 +92,10 @@ review input since the cutoff, and release as escalated (R5).
 
 1. Spawn the **Fix round** with `<N>`, `<title>`, `<repo>`, `<pr>`,
    `<pr-url>`, `<worktree>`, `<branch>` and `<comments>`; measure it into
-   `/tmp/<project>-queue-tokens-<N>-fix.json` as in Step 4b.
+   `/tmp/<project>-queue-tokens-<N>-fix.json` as in Step 4b. Its prompt ends
+   the round with `/retro <N> auto` on the PR branch (its "Retro" section), so
+   the rework's learnings land in this PR and its `## Retro` section; the
+   re-review below sees that commit too.
 2. Read the labels as in Step 5 now, before any re-review: `needs-human` on
    the issue at this point can only come from the fix round (the claim
    required it absent), so it counts as `ESCALATED`. Note it for R5.

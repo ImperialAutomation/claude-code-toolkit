@@ -147,13 +147,17 @@ Skip this for an issue that `/decompose` is recommended for: its work happens on
 
 Report what was changed in the parent and each sub-issue, the issue branch and its worktree (`Issue branch: <branch> in <worktree>`, or why none was created), and recommend the next step (`/implement` or `/decompose`).
 
+### Retro
+
+End with `/retro <N>` (Skill tool, skill `retro`): its project docs are committed on the issue branch just created and ship with the feature PR. Auto mode ends with `/retro <N> auto` instead. An escalating or waiting auto run (nothing written) runs no retro.
+
 ## Auto mode
 
 `/refine <N> auto` runs the same phases without a human in the loop:
 
 - **Phase 1:** the detected sub-issue list is used as is.
 - **Phase 2:** no questions. For every decision point, first run the [escalation check](#escalation-stop); if it does not escalate, adopt your own recommendation and record it with `Choice: <option> (no HIL: auto)`.
-- **Phases 3 and 4:** no confirmation stop. The parent and the affected sub-issues are written directly.
+- **Phases 3 and 4:** no confirmation stop. The parent and the affected sub-issues are written directly, the issue branch is created as in interactive mode, and the run ends with `/retro <N> auto`.
 - **End with a summary:**
 
   ```markdown

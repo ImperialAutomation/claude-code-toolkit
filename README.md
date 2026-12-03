@@ -455,7 +455,7 @@ claude-code-toolkit/
 │   ├── hook-post-edit-lint.sh     ← PostToolUse hook: ruff lint after Write/Edit
 │   ├── hook-post-prune-branch-config.sh ← PostToolUse hook: drop config of deleted branches
 │   ├── doc-budget-check.sh        ← per-file byte budget for docs (used by /retro)
-│   ├── retro-pr.sh                ← /retro's project docs as a PR from a retro-* worktree
+│   ├── retro-pr.sh                ← /retro's route: the issue branch, or a PR from a retro-* worktree
 │   ├── permission-friction.py     ← scan transcripts for permission friction (used by /retro)
 │   ├── test-permission-friction.py ← standalone tests for the above
 │   ├── decision-metrics.py        ← agreement with recommendations, reversals of agent decisions
@@ -614,7 +614,7 @@ Global permissions (git, gh, edit, file operations) are in `~/.claude/settings.j
 
 | Skill | Syntax | Description |
 |-------|--------|-------------|
-| `/refine` | `/refine <issue> [auto]` | Refine a GitHub issue through interactive Q&A to sharpen scope and criteria |
+| `/refine` | `/refine <issue> [auto]` | Refine a GitHub issue through interactive Q&A to sharpen scope and criteria, then create the issue branch and run `/retro <issue>` |
 | `/decompose` | `/decompose <issue>` | Break down a large issue into sub-issues with a tracking PR |
 | `/extend` | `/extend [issue]` or `/extend add #issue [to #parent]` | Add more sub-issues or link existing issues to a tracking PR |
 | `/implement` | `/implement <issue>` | Implement a GitHub issue with automated PR creation |
@@ -630,7 +630,7 @@ Global permissions (git, gh, edit, file operations) are in `~/.claude/settings.j
 | `/security-audit` | `/security-audit [domain\|issue]` | OWASP-guided security code review per domain |
 | `/debug` | `/debug <description>` | Systematic debugging — find root cause before fixes |
 | `/ss` | `/ss [number]` | Find recent screenshots |
-| `/retro` | `/retro [focus-area]` | End-of-session retrospective — capture knowledge as scripts, procedures, decisions, or skill proposals |
+| `/retro` | `/retro [issue] [auto] [focus-area]` | End-of-session retrospective: capture knowledge as scripts, procedures, decisions, or skill proposals. With an issue, project docs ride along on its branch; `auto` asks nothing and lists what needs a human as proposals |
 | `/verify` | `/verify [quick\|full\|browser]` | Runtime verification — containers, API health, migrations, browser smoke test |
 | `/review` | `/review [--staged\|--branch\|--file PATH]` | On-demand code review of current changes with automated checks |
 | `/test` | `/test [--all\|--affected]` | Smart test runner that scopes tests based on changed files |

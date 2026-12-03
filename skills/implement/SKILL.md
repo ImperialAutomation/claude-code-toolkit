@@ -440,6 +440,11 @@ Before proceeding to PR creation:
    - If `KNOWN_ISSUES` from Phase 3 is not "none": add a `## Known Issues` section listing them
    - If `AC_UNVERIFIED` from Phase 3 is not "none": add a `## Manual Review Needed` section listing the UNVERIFIED criteria
    - If SENTRY_ISSUES were found in Phase 1, add a `## Sentry` section: `Resolves: MYAPP-BACKEND-G, MYAPP-BACKEND-H`
+   - If the branch already carries `retro:` commits (the retro after `/refine`):
+     a `## Retro` section in the format of `/retro`'s SKILL.md ("The `## Retro`
+     section"), built from
+     `git -C <worktree> log --format='%h %s' --grep '^retro:' origin/<base-branch>..HEAD`
+     and the `Proposals:` lines of those commits
 3. Push + create PR in one command:
    `~/.claude/bin/git-push-pr-merge.sh --repo <worktree> --base <base-branch> --title "<concise description>" --body-file /tmp/<project>-pr-body-$ARGUMENTS.md --no-merge`
    `--no-merge` means the CI gate is skipped — the PR is left open for human review regardless of check status
@@ -537,3 +542,16 @@ gh pr edit [tracking-pr-number] --body-file /tmp/<project>-tracking-pr-body-$ARG
    - Status: 🔄 In Progress
    - Linked: PR #[new-pr-number]
 ```
+
+## Phase 6: Retro
+
+End with `/retro <N>` (Skill tool, skill `retro`), after the PR is open (#422).
+Its route is the PR branch in `<worktree>`: project docs are committed there,
+pushed, and summarised in the PR body's `## Retro` section, so the learnings ship
+with this PR instead of in one of their own.
+
+In an unattended run (no human in the session, such as `/queue-run`'s issue
+sub-agent) run `/retro <N> auto` instead: it asks nothing and lists what needs a
+human as proposals in the PR body.
+
+When Phase 4 did not open a PR (an escalation stopped it), run no retro.

@@ -259,6 +259,15 @@ and leave threads you did not handle alone. A finding without a thread (a
 review body, a PR or issue comment) gets no thread reply. A reply that fails
 (exit 3) is not retried: name it under THREADS in your report.
 
+## Retro
+
+After the threads, invoke the Skill tool with skill "retro" and args
+"<N> auto", and follow it. Its route is <branch> in <worktree>: it commits
+its project docs there, pushes them in a call of their own and rewrites the
+PR body's `## Retro` section. It creates no toolkit issue and no PR. A retro
+that fails is named under RETRO in your report; it never turns a FIXED round
+into FAILED. Skip it after an ESCALATED or FAILED round.
+
 ## Escalation
 
 If a fix needs a decision in a category of `docs/escalation-list.md`, or
@@ -276,6 +285,7 @@ COMMIT: <sha of the last commit pushed, or none when nothing changed>
 ADDRESSED: <fixed count> of <finding count>
 NOT_ADDRESSED: <each finding left as is, with the reason; or none>
 THREADS: <replied> replied, <resolved> resolved; failed: <thread id: error per failed reply, or none>
+RETRO: <short sha of the retro commit, or none>; proposals: <count>; failed: <error, or none>
 ROUND:
 - fixed <sha of the commit that fixed it>: <finding, one line>
 - rejected: <finding>: <why it does not hold>
