@@ -79,7 +79,43 @@ echo "$COMMAND" | grep -qE -- '-C[= ]|--git-dir[= ]' || exit 0
 # anything from the target tree — they ADD to it — so the cross-tree reasoning
 # here does not apply, and treating them as destructive-by-path blocked restoring
 # your own stash in your own worktree.
-DESTRUCTIVE_RE='(checkout[[:space:]]+--|checkout[[:space:]]+-f|restore\b|reset\b|clean\b|stash\b)'
+#
+# `checkout[^;&|]*[[:blank:]]--` catches the path separator after a ref, as in
+# `checkout HEAD -- <paths>`; the first alternative only sees it right after
+# `checkout`.
+DESTRUCTIVE_RE='(checkout[[:space:]]+--|checkout[[:blank:]][^;&|]*[[:blank:]]--([[:blank:]]|$)|checkout[[:space:]]+-f|restore\b|reset\b|clean\b|stash\b)'
+
+# --- A lone `checkout` that only creates or switches a branch (#322) ---------
+#
+# `checkout[[:space:]]+--` is meant for the path separator in `checkout -- <paths>`,
+# but it also matches any long option right after `checkout`. That blocked the
+# routine start of a branch in a sibling tree:
+#   git -C <sibling> checkout --no-track -b issue-<N>-<slug> origin/develop
+# while `checkout -b x --no-track origin/develop` (same meaning) passed.
+#
+# The exemption is a whitelist over the WHOLE command, so it cannot be less strict
+# than the whole-line check: the command must be exactly one
+#   git [-C <dir>] checkout <word>...
+# where every word is an option from SAFE_CHECKOUT_OPT_RE or a plain name, and one
+# of the options is a branch mode (BRANCH_MODE_OPT_RE). With -b/-B/--orphan/--detach
+# git refuses any path argument ("Cannot update paths and switch to branch"), so
+# the invocation cannot restore files.
+#
+# Anything else on the line (an operator, a redirection, a quote, `$`, a brace or
+# glob, `~`, a command in front of `git` such as xargs or find -exec, a newline)
+# falls outside the grammar and keeps the whole-line check. That over-blocks a
+# chained or redirected branch start, as before #322, and never lets through a
+# word the shell turns into an option or path at run time.
+SAFE_CHECKOUT_OPT_RE='(--no-track|--track|--detach|--orphan|--quiet|-b|-B|-q)'
+BRANCH_MODE_OPT_RE='(-b|-B|--orphan|--detach)'
+CHECKOUT_NAME_RE='[A-Za-z0-9_][A-Za-z0-9._/@+-]*'
+CHECKOUT_DIR_RE='[A-Za-z0-9_./~][A-Za-z0-9._/~@+-]*'
+BRANCH_ONLY_CHECKOUT_RE="^[[:blank:]]*git[[:blank:]]+(-C[[:blank:]]+${CHECKOUT_DIR_RE}[[:blank:]]+)?checkout([[:blank:]]+(${SAFE_CHECKOUT_OPT_RE}|${CHECKOUT_NAME_RE}))+[[:blank:]]*\$"
+
+if [[ $COMMAND =~ $BRANCH_ONLY_CHECKOUT_RE ]] \
+   && [[ " $COMMAND " =~ [[:blank:]]${BRANCH_MODE_OPT_RE}[[:blank:]] ]]; then
+  exit 0
+fi
 
 echo "$COMMAND" | grep -qE "$DESTRUCTIVE_RE" || exit 0
 
