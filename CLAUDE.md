@@ -41,8 +41,8 @@ git -C ~/Projects/claude-code-toolkit worktree add --no-track \
 ```
 
 **Testing the worktree:** `~/.claude/bin/run-tests.sh --repo
-~/Projects/claude-code-toolkit-<N> [<test-name>...]` runs that tree's tests
-without a prompt. Not `bash <worktree>/bin/tests/test-*.sh`, which prompts. A
+~/Projects/claude-code-toolkit-<N> [test-foo.sh...]` runs that tree's tests
+without a prompt (basename with extension; a bare name exits 2). Not `bash <worktree>/bin/tests/test-*.sh`, which prompts. A
 change to `run-tests.sh` itself is tested with `<worktree>/bin/run-tests.sh`
 until it is on `main`.
 
