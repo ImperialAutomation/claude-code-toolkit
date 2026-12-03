@@ -79,9 +79,13 @@ echo "$COMMAND" | grep -qE -- '-C[= ]|--git-dir[= ]' || exit 0
 # anything from the target tree — they ADD to it — so the cross-tree reasoning
 # here does not apply, and treating them as destructive-by-path blocked restoring
 # your own stash in your own worktree.
-DESTRUCTIVE_RE='(checkout[[:space:]]+--|checkout[[:space:]]+-f|restore\b|reset\b|clean\b|stash\b)'
+#
+# `checkout[^;&|]*[[:blank:]]--` catches the path separator after a ref, as in
+# `checkout HEAD -- <paths>`; the first alternative only sees it right after
+# `checkout`.
+DESTRUCTIVE_RE='(checkout[[:space:]]+--|checkout[[:blank:]][^;&|]*[[:blank:]]--([[:blank:]]|$)|checkout[[:space:]]+-f|restore\b|reset\b|clean\b|stash\b)'
 
-# --- `checkout --<long option>` that only creates or switches a branch (#322) --
+# --- A lone `checkout` that only creates or switches a branch (#322) ---------
 #
 # `checkout[[:space:]]+--` is meant for the path separator in `checkout -- <paths>`,
 # but it also matches any long option right after `checkout`. That blocked the
@@ -89,72 +93,31 @@ DESTRUCTIVE_RE='(checkout[[:space:]]+--|checkout[[:space:]]+-f|restore\b|reset\b
 #   git -C <sibling> checkout --no-track -b issue-<N>-<slug> origin/develop
 # while `checkout -b x --no-track origin/develop` (same meaning) passed.
 #
-# The relaxation is deliberately narrow, so the hook never blocks less than the
-# whole-line check otherwise would. A `checkout --<opt>` occurrence is exempt from
-# the `checkout --` alternative only when ALL of these hold for the words from
-# `checkout` up to the next shell operator:
-#   - every option is one of SAFE_CHECKOUT_OPTS, so no `--`, `-f`/`--force`,
-#     `--merge`, `--ours`, `--patch`, ... slips through;
-#   - one of them is in CHECKOUT_BRANCH_MODE_OPTS. With -b/-B/--orphan/--detach
-#     git refuses any path argument ("Cannot update paths and switch to branch"),
-#     so the invocation cannot restore files; `checkout --quiet f.txt` does, and
-#     stays blocked;
-#   - no `.`, quote, backslash, `$` or backtick, which could hide a path or an
-#     option from this word-level reading;
-#   - the line has no `xargs`, which appends words this hook never sees.
-# Everything else on the line, including other destructive verbs, is still judged
-# by DESTRUCTIVE_RE exactly as before: only the `--` that follows `checkout` in an
-# exempt occurrence is taken out of the line that regex reads.
-SAFE_CHECKOUT_OPTS=(--no-track --track --detach --orphan --quiet -b -B -q)
-CHECKOUT_BRANCH_MODE_OPTS=(-b -B --orphan --detach)
+# The exemption is a whitelist over the WHOLE command, so it cannot be less strict
+# than the whole-line check: the command must be exactly one
+#   git [-C <dir>] checkout <word>...
+# where every word is an option from SAFE_CHECKOUT_OPT_RE or a plain name, and one
+# of the options is a branch mode (BRANCH_MODE_OPT_RE). With -b/-B/--orphan/--detach
+# git refuses any path argument ("Cannot update paths and switch to branch"), so
+# the invocation cannot restore files.
+#
+# Anything else on the line (an operator, a redirection, a quote, `$`, a brace or
+# glob, `~`, a command in front of `git` such as xargs or find -exec, a newline)
+# falls outside the grammar and keeps the whole-line check. That over-blocks a
+# chained or redirected branch start, as before #322, and never lets through a
+# word the shell turns into an option or path at run time.
+SAFE_CHECKOUT_OPT_RE='(--no-track|--track|--detach|--orphan|--quiet|-b|-B|-q)'
+BRANCH_MODE_OPT_RE='(-b|-B|--orphan|--detach)'
+CHECKOUT_NAME_RE='[A-Za-z0-9_][A-Za-z0-9._/@+-]*'
+CHECKOUT_DIR_RE='[A-Za-z0-9_./~][A-Za-z0-9._/~@+-]*'
+BRANCH_ONLY_CHECKOUT_RE="^[[:blank:]]*git[[:blank:]]+(-C[[:blank:]]+${CHECKOUT_DIR_RE}[[:blank:]]+)?checkout([[:blank:]]+(${SAFE_CHECKOUT_OPT_RE}|${CHECKOUT_NAME_RE}))+[[:blank:]]*\$"
 
-in_list() { # word list...
-  local word=$1 item
-  shift
-  for item in "$@"; do [ "$item" = "$word" ] && return 0; done
-  return 1
-}
+if [[ $COMMAND =~ $BRANCH_ONLY_CHECKOUT_RE ]] \
+   && [[ " $COMMAND " =~ [[:blank:]]${BRANCH_MODE_OPT_RE}[[:blank:]] ]]; then
+  exit 0
+fi
 
-# The words of one checkout invocation (after `checkout`) only create or switch
-# a branch and cannot touch a path.
-checkout_args_branch_only() { # args-up-to-next-operator
-  local args=$1 tok has_mode=0
-  local -a toks
-  case "$args" in *[\"\'\\\$\`]*) return 1 ;; esac
-  read -r -a toks <<< "$args"
-  for tok in "${toks[@]}"; do
-    case "$tok" in
-      .) return 1 ;;
-      -*)
-        in_list "$tok" "${SAFE_CHECKOUT_OPTS[@]}" || return 1
-        in_list "$tok" "${CHECKOUT_BRANCH_MODE_OPTS[@]}" && has_mode=1
-        ;;
-    esac
-  done
-  [ "$has_mode" = 1 ]
-}
-
-# Print the command with the `--` dropped from each exempt `checkout --<opt>`.
-line_without_branch_only_checkouts() { # command
-  local rest=$1 out="" match pre after seg
-  case "$rest" in *xargs*) printf '%s' "$rest"; return ;; esac
-  while [[ $rest =~ checkout[[:space:]]+-- ]]; do
-    match=${BASH_REMATCH[0]}
-    pre=${rest%%"$match"*}
-    after=${rest:${#pre}+${#match}-2}
-    seg=${after%%[;&|()<>$'\n']*}
-    if checkout_args_branch_only "$seg"; then
-      out+="${pre}${match%--}"
-    else
-      out+="${pre}${match}"
-    fi
-    rest=${after#--}
-  done
-  printf '%s' "$out$rest"
-}
-
-JUDGED_LINE=$(line_without_branch_only_checkouts "$COMMAND")
-echo "$JUDGED_LINE" | grep -qE "$DESTRUCTIVE_RE" || exit 0
+echo "$COMMAND" | grep -qE "$DESTRUCTIVE_RE" || exit 0
 
 # Read-only stash subcommands. Bare `git stash` is NOT here: it stashes the whole
 # tree, which is exactly the destructive case. Only the inspecting verbs are safe.

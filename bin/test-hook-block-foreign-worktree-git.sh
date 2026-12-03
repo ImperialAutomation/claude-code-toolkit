@@ -49,6 +49,7 @@ check() { # want_exit description command
 
 # Blocked: destructive verbs aimed at a sibling worktree of the same repo.
 check 2 "checkout -- files in sibling worktree" "git -C $BASE/wt checkout -- f.txt"
+check 2 "checkout <ref> -- files in sibling worktree" "git -C $BASE/wt checkout HEAD -- f.txt"
 check 2 "checkout -f in sibling worktree"       "git -C $BASE/wt checkout -f"
 check 2 "restore in sibling worktree"           "git -C $BASE/wt restore f.txt"
 check 2 "reset --hard in sibling worktree"      "git -C $BASE/wt reset --hard"
@@ -68,11 +69,30 @@ check 0 "checkout --track -b"                   "git -C $BASE/wt checkout --trac
 check 0 "checkout --quiet -B"                   "git -C $BASE/wt checkout --quiet -B issue-1-x origin/develop"
 check 0 "checkout --detach"                     "git -C $BASE/wt checkout --detach origin/develop"
 check 0 "checkout --orphan"                     "git -C $BASE/wt checkout --orphan x"
-check 0 "branch start followed by a safe command" \
-  "git -C $BASE/wt checkout --no-track -b issue-1-x origin/develop && git -C $BASE/wt status"
+check 0 "branch name containing xargs" \
+  "git -C $BASE/wt checkout --no-track -b issue-12-fix-xargs-quoting origin/develop"
 
-# Still blocked: everything the whole-line check blocked apart from the branch
+# Still blocked: everything the whole-line check blocked apart from a lone branch
 # start above. Each of these is also blocked by main's hook before #322.
+check 2 "branch start followed by another command" \
+  "git -C $BASE/wt checkout --no-track -b issue-1-x origin/develop && git -C $BASE/wt status"
+check 2 "branch start with a trailing redirection" \
+  "git -C $BASE/wt checkout --no-track -b issue-1-x origin/develop 2>&1"
+check 2 "--force after a redirection" \
+  "git -C $BASE/wt checkout --detach master 2>&1 --force"
+check 2 "-f after an input redirection" \
+  "git -C $BASE/wt checkout --no-track -b z master </dev/null -f"
+check 2 "brace expansion that yields -f" \
+  "git -C $BASE/wt checkout --detach {-f,master}"
+check 2 "glob that may yield an option" \
+  "git -C $BASE/wt checkout --detach *"
+check 2 "branch start run by parallel" \
+  "parallel git -C $BASE/wt checkout --detach HEAD :::: opts.txt"
+check 2 "branch start run by find -exec" \
+  "find . -exec git -C $BASE/wt checkout --detach HEAD {} +"
+check 2 "branch start with a second line" \
+  "git -C $BASE/wt checkout --detach HEAD
+git -C $BASE/wt reset --hard"
 check 2 "checkout --force"                      "git -C $BASE/wt checkout --force"
 check 2 "checkout --quiet -f"                   "git -C $BASE/wt checkout --quiet -f"
 check 2 "checkout --quiet <path> (no branch mode)" "git -C $BASE/wt checkout --quiet f.txt"
