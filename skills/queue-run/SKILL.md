@@ -181,6 +181,9 @@ worktree, <worktree> below:
 ## Step A: refine
 
 Invoke the Skill tool with skill "refine" and args "<N> auto", and follow it.
+Its issue-branch step finds <worktree> on issue-<N>-* and reuses it: it never
+creates a second branch or touches <repo>. It ends with `/retro <N> auto`,
+which commits its project docs on that branch (no PR yet, so no push).
 
 Then read the labels:
 `~/.claude/bin/gh-save.sh /tmp/<project>-queue-labels-<N>.json issue view <N> --json labels`.
@@ -191,6 +194,9 @@ stop here and report ESCALATED. Do not start Step B.
 
 Invoke the Skill tool with skill "implement" and args "<N> <worktree>", and
 follow it. Phase 4 opens the PR with `--no-merge`: never merge anything.
+This run is unattended, so its Phase 6 is `/retro <N> auto`: it pushes its
+`retro:` commit to the PR branch and rewrites the PR body's `## Retro`
+section. It never creates a toolkit issue or a `retro-*` PR.
 
 Escalation during implement:
 - If a decision falls in a category of `docs/escalation-list.md`, or would

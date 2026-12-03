@@ -133,9 +133,23 @@ Then, per sub-issue:
 1. Interactive mode: show the proposed change and wait for approval. Nothing is written unseen.
 2. Write the body to `/tmp/<project>-issue-body-<M>.md` and run `gh issue edit <M> --body-file /tmp/<project>-issue-body-<M>.md`.
 
+### Issue branch
+
+Create the issue branch now, so the retro below has a branch to commit on and `/implement` continues on it (#422, D4). Run the procedure `/implement` uses, `~/.claude/skills/implement/references/issue-branch.md`, Step 1 and Step 2, without a hint. `<slug>` is the short kebab-case summary of the (updated) title.
+
+- An existing `issue-<N>-*` branch or worktree is reused, as `/queue-run` creates one before refining.
+- Uncommitted changes in the tree: no branch is created (D7). Say so in the report; the retro then takes the PR route.
+- In the toolkit repo the branch lives in the sibling worktree `../<repo>-<N>`; the live checkout stays on `main`.
+
+Skip this for an issue that `/decompose` is recommended for: its work happens on the sub-issues' branches.
+
 ### Report
 
-Report what was changed in the parent and each sub-issue, and recommend the next step (`/implement` or `/decompose`).
+Report what was changed in the parent and each sub-issue, the issue branch and its worktree (`Issue branch: <branch> in <worktree>`, or why none was created), and recommend the next step (`/implement` or `/decompose`).
+
+### Retro
+
+End with `/retro <N>` (Skill tool, skill `retro`): its project docs are committed on the issue branch just created and ship with the feature PR. Auto mode ends with `/retro <N> auto` instead. An escalating or waiting auto run (nothing written) runs no retro.
 
 ## Auto mode
 
@@ -143,7 +157,7 @@ Report what was changed in the parent and each sub-issue, and recommend the next
 
 - **Phase 1:** the detected sub-issue list is used as is.
 - **Phase 2:** no questions. For every decision point, first run the [escalation check](#escalation-stop); if it does not escalate, adopt your own recommendation and record it with `Choice: <option> (no HIL: auto)`.
-- **Phases 3 and 4:** no confirmation stop. The parent and the affected sub-issues are written directly.
+- **Phases 3 and 4:** no confirmation stop. The parent and the affected sub-issues are written directly, the issue branch is created as in interactive mode, and the run ends with `/retro <N> auto`.
 - **End with a summary:**
 
   ```markdown

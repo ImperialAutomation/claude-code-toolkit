@@ -11,10 +11,25 @@
 # opened as a PR" that /retro (and /retro auto) call, in two steps around the
 # skill's own writing and committing.
 #
+# Inside the issue workflow a retro does not need its own PR: its commits ride
+# along on the issue branch and reach review with the feature PR. route
+# decides which of the two applies.
+#
 # Usage:
+#   retro-pr.sh [--repo DIR] route [--issue N]
 #   retro-pr.sh [--repo DIR] prepare <slug>
 #   retro-pr.sh [--repo DIR] prepare <slug> --join <retro-branch>
 #   retro-pr.sh publish <worktree> --title <title> --body-file <file>
+#
+# route
+#   Picks the tree a retro commits its project docs in. With --issue N: the
+#   worktree git-resolve-worktree.sh --issue N finds on issue-<N>-*, from any
+#   tree of the repository (the live toolkit checkout stays on main, its issue
+#   branch lives in a sibling). Without it: the tree at --repo, when its branch
+#   is issue-<nr>-*. A base branch (origin/develop, origin/HEAD's target), a
+#   protected one (protected-branches.sh: the fixed list plus the repo's own),
+#   a detached HEAD or the live toolkit checkout never qualifies. Fetches
+#   nothing and changes nothing.
 #
 # prepare
 #   Fetches origin, picks the base and creates a linked worktree on a new
@@ -40,15 +55,19 @@
 #   to the base of the branch's open PR when it has one, otherwise to <base>.
 #
 # Output (stdout):
+#   route    ROUTE: issue-branch, then WORKTREE: <path>, BRANCH: <branch> and
+#            ISSUE: <nr>, one per line; or ROUTE: pr alone, with the reason on
+#            stderr
 #   prepare  WORKTREE: <path>, BRANCH: <branch>, BASE: <base>, one per line
 #   publish  git-push-pr-merge.sh's PR_EDIT: (only on a changed reused PR),
 #            PR_NUMBER:, PR_URL: and STATUS: lines, then REMOVED: <worktree>.
 #            Its progress output goes to stderr.
 #
 # Exit codes:
-#   0 = done
-#   1 = refused: no repository, no base (no origin/develop and no
-#       origin/HEAD), branch already exists, branch to join not found, worktree
+#   0 = done (route: either answer)
+#   1 = refused: no repository, two worktrees on issue-<N>-*, no base (no
+#       origin/develop and no origin/HEAD), branch already exists, branch to
+#       join not found, worktree
 #       dirty or path taken, nothing to publish, or a git/gh step failed
 #   2 = usage error
 
@@ -59,8 +78,11 @@ BIN_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$BIN_DIR/lib/live-checkout.sh"
 # shellcheck source=bin/lib/git-env.sh
 . "$BIN_DIR/lib/git-env.sh"
+# shellcheck source=bin/lib/protected-branches.sh
+. "$BIN_DIR/lib/protected-branches.sh"
 
-USAGE="usage: retro-pr.sh [--repo DIR] prepare <slug> [--join <retro-branch>]
+USAGE="usage: retro-pr.sh [--repo DIR] route [--issue N]
+       retro-pr.sh [--repo DIR] prepare <slug> [--join <retro-branch>]
        retro-pr.sh publish <worktree> --title <title> --body-file <file>"
 usage() { echo "$USAGE" >&2; exit 2; }
 die() { echo "retro-pr.sh: $*" >&2; exit 1; }
@@ -69,6 +91,8 @@ die() { echo "retro-pr.sh: $*" >&2; exit 1; }
 # lists branches by it.
 BRANCH_PREFIX="retro-"
 DEVELOP="develop"
+# The issue branch convention: issue-<nr>-<slug>.
+ISSUE_BRANCH_RE='^issue-([0-9]+)-'
 # The lines of git-push-pr-merge.sh's output that publish passes on to stdout.
 PUSH_RESULT_LINES='^(PR_EDIT|PR_NUMBER|PR_URL|STATUS): '
 
@@ -206,6 +230,57 @@ prepare() {
     echo "BASE: $base"
 }
 
+# Answer the PR route, with why on stderr.
+route_pr() { # tree reason
+    echo "ROUTE: pr"
+    echo "retro-pr.sh: $1 $2; project docs take the PR route" >&2
+}
+
+route() {
+    local issue="" root tree branch nr base live
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --issue) [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || usage; issue="$2"; shift 2 ;;
+            *) usage ;;
+        esac
+    done
+
+    root=$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null) || die "$REPO is not inside a git repository"
+    tree="$root"
+    if [[ -n "$issue" ]]; then
+        # Without a tree on issue-<N>-* it answers the caller's own tree, which
+        # the issue check below then judges. Two such trees: its stderr lists them.
+        tree=$(cd "$root" && "$BIN_DIR/git-resolve-worktree.sh" --issue "$issue") || exit 1
+    fi
+    branch=$(git -C "$tree" branch --show-current)
+
+    if [[ ! "$branch" =~ $ISSUE_BRANCH_RE ]]; then
+        route_pr "$tree" "is on '${branch:-a detached HEAD}', not an issue-<nr>-* branch"
+        return 0
+    fi
+    nr="${BASH_REMATCH[1]}"
+    if [[ -n "$issue" && "$nr" != "$issue" ]]; then
+        route_pr "$tree" "is on $branch, not on issue-$issue-*"
+        return 0
+    fi
+    base=$(retro_base "$tree" 2>/dev/null) || base=""
+    if [[ "$branch" == "$base" ]] || is_protected_branch "$tree" "$branch"; then
+        route_pr "$tree" "is on $branch, a base or protected branch"
+        return 0
+    fi
+    # Every commit there is live in every session before review.
+    live=$(live_checkout_root)
+    if [[ -n "$live" && "$tree" == "$live" ]]; then
+        route_pr "$tree" "is the live toolkit checkout"
+        return 0
+    fi
+
+    echo "ROUTE: issue-branch"
+    echo "WORKTREE: $tree"
+    echo "BRANCH: $branch"
+    echo "ISSUE: $nr"
+}
+
 publish() {
     local wt="" title="" body="" root main branch base since pr_json pr_base ahead out status
     while [[ $# -gt 0 ]]; do
@@ -262,6 +337,7 @@ publish() {
 }
 
 case "$COMMAND" in
+    route) route "$@" ;;
     prepare) prepare "$@" ;;
     publish) publish "$@" ;;
     *) usage ;;

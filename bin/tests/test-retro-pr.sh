@@ -276,6 +276,77 @@ check "the retry exits 0" "0" "$?"
 check "and opens the PR to develop" "yes" "$(contains "$(cat "$GH_LOG")" "pr create --title t --base develop")"
 check "and removes the worktree" "$WT10" "$(field "$OUT" REMOVED)"
 
+echo "== 11. route: the checked-out issue branch =="
+R11=$(make_repo shop11 main develop)
+check "route on main answers pr" "pr" "$(field "$(run "$R11" route)" ROUTE)"
+check "route exits 0 on the pr route" "0" "$(status_of "$R11" route)"
+git -C "$R11" switch -q -c issue-7-price-fix
+OUT=$(run "$R11" route)
+check "route on issue-7-* answers issue-branch" "issue-branch" "$(field "$OUT" ROUTE)"
+check "route reports the tree" "$R11" "$(field "$OUT" WORKTREE)"
+check "route reports the branch" "issue-7-price-fix" "$(field "$OUT" BRANCH)"
+check "route reports the issue number" "7" "$(field "$OUT" ISSUE)"
+check "route fetches nothing and changes nothing" "" "$(git -C "$R11" status --porcelain)"
+check "--repo selects the tree" "issue-branch" "$(field "$(run "$T" --repo "$R11" route)" ROUTE)"
+git -C "$R11" switch -q -c feature/z
+check "a branch outside issue-<nr>-* answers pr" "pr" "$(field "$(run "$R11" route)" ROUTE)"
+check "issue- without a number answers pr" "pr" \
+    "$(git -C "$R11" switch -q -c issue-notes; field "$(run "$R11" route)" ROUTE)"
+git -C "$R11" switch -q --detach
+check "a detached HEAD answers pr" "pr" "$(field "$(run "$R11" route)" ROUTE)"
+
+echo "== 12. route --issue: the issue's worktree, from any tree =="
+# The live toolkit checkout stays on main; the issue branch lives in a sibling.
+git -C "$R11" switch -q main
+git -C "$R11" worktree add -q "$T/shop11-7" issue-7-price-fix 2>/dev/null
+OUT=$(run "$R11" route --issue 7)
+check "--issue finds the sibling's issue branch" "issue-branch" "$(field "$OUT" ROUTE)"
+check "and reports the sibling" "$T/shop11-7" "$(field "$OUT" WORKTREE)"
+check "and its branch" "issue-7-price-fix" "$(field "$OUT" BRANCH)"
+check "the caller's tree stays on main" "main" "$(git -C "$R11" branch --show-current)"
+check "--issue from outside the repo, with --repo" "$T/shop11-7" \
+    "$(field "$(run "$T" --repo "$R11" route --issue 7)" WORKTREE)"
+check "--issue 77 does not take issue-7-*" "pr" "$(field "$(run "$R11" route --issue 77)" ROUTE)"
+# The caller's tree is on another issue's branch: that is not this issue's.
+git -C "$R11" switch -q -c issue-9-other
+check "--issue 8 on issue-9-* answers pr" "pr" "$(field "$(run "$R11" route --issue 8)" ROUTE)"
+check "without --issue, issue-9-* is the route" "9" "$(field "$(run "$R11" route)" ISSUE)"
+git -C "$R11" switch -q main
+git -C "$R11" worktree add -q -b issue-7-second "$T/shop11-7b" origin/main 2>/dev/null
+check "two trees on issue-7-* exit 1" "1" "$(status_of "$R11" route --issue 7)"
+check "and the refusal lists them" "yes" "$(contains "$(cat "$T/stderr")" "$T/shop11-7b")"
+check "a non-numeric --issue exits 2" "2" "$(status_of "$R11" route --issue x)"
+check "an extra argument exits 2" "2" "$(status_of "$R11" route extra)"
+check "outside a repository exits 1" "1" "$(status_of "$T" route)"
+
+echo "== 13. route: base and protected branches never qualify =="
+R13=$(make_repo api13 issue-1-trunk)
+check "the origin default branch answers pr, whatever its name" "pr" \
+    "$(field "$(run "$R13" route)" ROUTE)"
+git -C "$R13" switch -q -c issue-2-guarded
+git -C "$R13" config toolkit.protectedBranch issue-2-guarded
+check "a branch protected by git config answers pr" "pr" "$(field "$(run "$R13" route)" ROUTE)"
+git -C "$R13" config --unset toolkit.protectedBranch
+mkdir -p "$R13/.claude"
+echo "issue-2-guarded" > "$R13/.claude/protected-branches"
+check "a branch in .claude/protected-branches answers pr" "pr" "$(field "$(run "$R13" route)" ROUTE)"
+rm -rf "$R13/.claude"
+check "unprotected again it is the route" "issue-branch" "$(field "$(run "$R13" route)" ROUTE)"
+R13D=$(make_repo api13d develop)
+check "develop answers pr" "pr" "$(field "$(run "$R13D" route)" ROUTE)"
+
+echo "== 14. route: never the live toolkit checkout =="
+# ~/.claude/bin points into a checkout that is on an issue branch by mistake:
+# a commit there is live in every session, so it is not a route.
+R14=$(make_repo toolkit14 main)
+mkdir -p "$R14/bin" "$T/home14/.claude"
+ln -s "$R14/bin" "$T/home14/.claude/bin"
+git -C "$R14" switch -q -c issue-5-live
+check "the live checkout on issue-5-* answers pr" "pr" \
+    "$(field "$(HOME="$T/home14" run "$R14" route)" ROUTE)"
+check "the same tree without the symlink is the route" "issue-branch" \
+    "$(field "$(run "$R14" route)" ROUTE)"
+
 echo
 echo "Results: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

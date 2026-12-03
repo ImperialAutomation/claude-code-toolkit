@@ -1,7 +1,7 @@
 ---
 name: retro
 description: End-of-session retrospective. Captures knowledge from any working session (debug, implementation, config, deployment) as reusable scripts, CLAUDE.md procedures, or skill proposals. Run before ending a session to prevent knowledge loss.
-argument-hint: [focus-area]
+argument-hint: [issue-number] [auto] [focus-area]
 user-invocable: true
 ---
 
@@ -11,7 +11,37 @@ Capture operational knowledge from the current session before it is lost to comp
 
 ## Input
 
-Optional focus area: `$ARGUMENTS` (e.g. "auth", "deployment", "database"). If provided, narrow the retro to that topic. If empty, review the full session.
+`$ARGUMENTS`, every part optional, in this order:
+
+- `<N>`: an issue number, when the first word is a number. The retro belongs to that issue's work, and its project docs go on the issue branch when there is one (see [Route](#route)).
+- `auto`: run without questions. See [Auto mode](#auto-mode).
+- A focus area (e.g. "auth", "deployment", "database"): the rest. If given, narrow the retro to that topic. If empty, review the full session.
+
+`<project>` below is the basename of the working directory, lowercase, non-alphanumerics replaced by `-`.
+
+## When it runs
+
+In the issue workflow the retro runs at the end of each phase, so its learnings ship with the feature PR instead of in PRs of their own (#422):
+
+- `/refine <N>` ends with `/retro <N>`, after it created the issue branch;
+- `/implement <N>` ends with `/retro <N>`, after it opened the PR;
+- `/queue-run` runs `/retro <N> auto` after refine, implement, its fix round and its rework.
+
+**After processing review findings by hand** (a `/code-review` or `/pre-merge` run, a human review), run `/retro <N>` yourself once the fixes are pushed: no skill owns that step, so it is a habit, not an automatism (D5).
+
+## Route
+
+Before Phase 1, decide where project docs will go:
+
+```bash
+~/.claude/bin/retro-pr.sh --repo <project-root> route [--issue <N>]
+```
+
+`<project-root>` is the top level of the working directory; `--issue <N>` only when `<N>` was given. It changes nothing (`--help` for the details).
+
+- `ROUTE: issue-branch` with `WORKTREE:`, `BRANCH:` and `ISSUE:`: project docs are committed on that branch, in that worktree, and ship with the feature PR. That worktree is the project root for everything below (`docs/development/`, CLAUDE.md, `scripts/`): read and draft against its versions. In the toolkit repo it is the sibling `../<repo>-<N>`, not the live checkout.
+- `ROUTE: pr`: project docs go through `retro-pr.sh prepare`/`publish` as their own PR, from a `retro-*` worktree. Its stderr says why the issue branch did not qualify (a base, protected or non-issue branch, the live checkout); name that reason in the summary.
+- Exit 1 (two trees on `issue-<N>-*`, or no repository): show its stderr. Interactive: ask which tree is meant. Auto: take the PR route's rules (project docs become proposals) and name the error in the report.
 
 ## Phase 1: Analyse the Session
 
@@ -101,7 +131,7 @@ Assign each finding to exactly one category:
 
 Before generating output, detect where operational findings should be written:
 
-**Check:** Does `docs/development/` exist in the current project root?
+**Check:** Does `docs/development/` exist in the project root (on the issue-branch route: the route's worktree)?
 
 **If `docs/development/` EXISTS:**
 - Project-specific operational findings (procedures, patterns, troubleshooting) → `docs/development/`
@@ -191,10 +221,12 @@ would cross it, propose splitting it by theme (each part indexed on its own line
 old doc removed or reduced to a pointer). A doc over the fail size is not ready to
 commit. A new exception-list entry needs a stated reason, like a new document.
 
-### Parallel retro branches: check before writing
+### Parallel retro branches: check before writing (PR route)
 
 Parallel retros that each append the same finding to the same doc leave three copies
-after merge. Before writing, list the open retro work:
+after merge. On the PR route, before writing, list the open retro work (the
+issue-branch route skips this: its commits ride along with one feature PR, and
+review sees them there):
 
 ```bash
 ~/.claude/bin/gh-save.sh /tmp/<project>-retro-prs.json pr list --search "head:retro-" --state open --json number,headRefName,files
@@ -397,6 +429,8 @@ Group output into sections:
 ```
 ## Session Retro Summary
 
+Route: issue-branch <branch> in <worktree> | pr (<reason from route's stderr>)
+
 ### Consolidation check
 - Always-loaded CLAUDE.md: <before> → <after> lines (net <+N / +0>), <N> index entries
 - Candidates examined: <doc-a>, <doc-b>, <doc-c> (<N> total in the report)
@@ -404,7 +438,7 @@ Group output into sections:
 - New documents proposed: <doc>; none of <candidates> fit because <reason>
 - Bytes per touched doc: <doc>: <before> → <after> (<+N>), ... ; total <+N> bytes
 - Over budget: <doc> (<size>) → split into <doc-x>, <doc-y> | none
-- Parallel retro branches touching the same docs: <branch / PR #N, joined> | none
+- Parallel retro branches touching the same docs (PR route): <branch / PR #N, joined> | none
 
 ### Project artefacts
 - CLAUDE.md: added/updated <section> with <description>
@@ -437,7 +471,8 @@ changes and the after-numbers by running them again afterwards. If "New document
 name the candidates that were examined and why they did not fit: a different mechanism,
 not just a different incident.
 
-**Make no change before the confirmation below.**
+**Make no change before the confirmation below.** Auto mode asks nothing: it
+applies what [Auto mode](#auto-mode) allows and lists the rest as proposals.
 
 ### Confirm per artefact group
 
@@ -447,7 +482,7 @@ group that has proposals, all in one call. A group without proposals is not aske
 | Group | Covers | Options, recommended first |
 |---|---|---|
 | Memory files | memory topic files, `MEMORY.md` | Apply all (Recommended) / Choose per item / Skip |
-| Project docs | CLAUDE.md, `docs/development/`, `scripts/` | Apply all as PR (Recommended) / Choose per item / Skip |
+| Project docs | CLAUDE.md, `docs/development/`, `scripts/` | Commit on `<branch>` (Recommended, issue-branch route) or Apply all as PR (Recommended, PR route) / Choose per item / Skip |
 | Toolkit issues and comments | issues and comments from Phase 3b | Create all / Choose per item / Skip |
 
 "Choose per item" is offered only for a group with 2 or more proposals: for a single
@@ -480,9 +515,69 @@ issue's follow-up note ("Replace with the toolkit version once toolkit issue
 below, in the same PR. When the project docs group was skipped, list each note with
 its target file in the final report instead; never write it in the current tree.
 
-**Project docs.** Never committed on the checked-out branch or the base branch, and
-never in the live toolkit checkout. Always through `retro-pr.sh` (`--help` for exit
-codes), in three steps:
+**Project docs.** Never committed on a base or protected branch, and never in the
+live toolkit checkout. Where they go is the [route](#route)'s answer.
+
+#### Issue-branch route
+
+The retro commits on the issue branch in the route's `WORKTREE:`, and the commit
+reaches review with the feature PR. No `retro-pr.sh prepare`/`publish`, no PR of
+its own.
+
+1. **The tree must take a commit of only this retro's files.** Nothing may be
+   staged (`git -C <worktree> diff --cached --quiet` exits 0) and no target file may
+   have uncommitted changes (`git -C <worktree> status --porcelain -- <paths>` prints
+   nothing): `git-commit.sh` commits what is staged, and `git add` on a dirty file
+   sweeps someone's unfinished work into the retro commit. Otherwise: interactive,
+   say so and ask whether to take the PR route instead; auto, list the project docs
+   as proposals.
+2. Before writing, take the before-numbers there:
+   `~/.claude/bin/claude-md-index-report.sh <worktree>` and
+   `~/.claude/bin/doc-budget-check.sh --repo <worktree> <worktree>/docs/`. Apply the
+   approved changes, plus the follow-up note of each toolkit issue created above,
+   with absolute paths under `<worktree>`, then run both again for the
+   after-numbers.
+3. `git -C <worktree> add <paths>`, then in a call of its own
+   `~/.claude/bin/git-commit.sh --repo <worktree> --file
+   /tmp/<project>-retro-commit-msg-<N>.txt` with the message format below
+   (`<N>` the route's `ISSUE:`). The `retro:` prefix is what the `## Retro` section
+   below collects.
+4. **An open PR on the branch** (D9):
+   `~/.claude/bin/gh-save.sh /tmp/<project>-retro-pr-<N>.json pr list --head <branch> --state open --json number,body`.
+   - None (the retro after `/refine`): done. The commit waits on the branch;
+     `/implement` opens the PR with it, and its Phase 4 builds the `## Retro`
+     section from it.
+   - One: push in a call of its own, `git -C <worktree> push origin <branch>`, then
+     rewrite the PR body's `## Retro` section: write the whole body to
+     `/tmp/<project>-retro-pr-body-<N>.md` and
+     `gh pr edit <pr> --body-file /tmp/<project>-retro-pr-body-<N>.md`. A push that
+     is rejected (the branch moved on origin) is reported, never forced.
+
+**The `## Retro` section** is one section of the feature PR's body, rewritten as a
+whole on every retro so it never goes stale. It replaces an existing `## Retro`
+section (up to the next `## ` heading or the end), or is appended at the end; the
+rest of the body stays exactly as it was. It holds:
+
+```markdown
+## Retro
+
+Retro commits on this branch:
+- <short sha> retro: capture <description>
+
+Docs touched: <path>, <path>
+
+Proposals (not applied, need a human):
+- <artefact>: <why it was not applied>
+```
+
+The commits are `git -C <worktree> log --format='%h %s' --grep '^retro:' origin/<base>..HEAD`
+(`<base>` the PR's `baseRefName`), the docs the union of their files, and the
+proposals those of every retro on the branch: the ones in this retro, plus the
+`Proposals:` lines of earlier retro commits. `Proposals` reads `none` when empty.
+
+#### PR route
+
+Always through `retro-pr.sh` (`--help` for exit codes), in three steps:
 
 1. `~/.claude/bin/retro-pr.sh --repo <project-root> prepare <slug>`, with
    `--join <retro-branch>` when the parallel-branch check found one touching the same
@@ -518,21 +613,80 @@ retro: capture <brief description>
 
 Artefacts:
 - <list of files created/modified>
+
+Proposals:
+- <artefact>: <why it was not applied>
 ```
+
+`Proposals:` only in auto mode, and only when it has entries: it carries them to the
+`## Retro` section of a PR that does not exist yet.
 
 Nothing this skill publishes (PR bodies, issue bodies, comments, commit messages)
 contains an em-dash. Check each file before it goes out: `grep -n "—" <file>` must
 find nothing.
+
+## Auto mode
+
+`/retro <N> auto` runs the same phases without a human in the loop: the unattended
+runs of `/refine`, `/implement` and `/queue-run` end with it (#422, D1). Nothing
+waits on an answer, and nothing that needs a human is decided (D8): it is skipped
+and listed as a proposal.
+
+**Phase 4 asks nothing.** Per group:
+
+| Group | Auto mode |
+|---|---|
+| Memory files | Applied (D2), with the consolidation gate and byte budget as usual |
+| Project docs | Applied on the issue-branch route only. On the PR route, or when the issue-branch tree fails its precondition: proposals, never a `retro-pr.sh` PR |
+| Toolkit issues and comments | Never created or posted (D2): proposals, each with its Phase 3b label |
+
+**Also skipped, per artefact**, and listed as a proposal:
+
+- **An escalation category.** Read the categories in the toolkit's
+  `docs/escalation-list.md` (the toolkit root as in Phase 3b). An artefact that falls
+  in one is a question for a human, not for this run: a change to `rules/` or
+  `claude-md/` (global behaviour), to an allowlist or approving hook (widening
+  permissions), project names or paths headed for the public toolkit repo (leakage),
+  a renamed or removed script or changed arguments (interface), or one that
+  contradicts an active `(HIL)` decision of the issue (category 5).
+- **Over the byte budget.** After writing a doc, run
+  `~/.claude/bin/doc-budget-check.sh --repo <root> <file>` (`<memory-dir>` for a
+  memory file). Exit 1 (over the fail size): undo your own edit to that file with
+  Edit, restoring the text you read before, and list it. Splitting a doc is a
+  decision for a human.
+
+**Report** instead of the confirmation:
+
+```
+## Auto retro: #<N>
+
+Route: issue-branch <branch> in <worktree> | pr (<reason>)
+Applied:
+- memory/<topic>.md: <what>
+- <doc>: <what> (commit <short sha>, pushed | waiting for the PR)
+Proposals (not applied, need a human):
+- <artefact>: <category / budget / PR route / toolkit issue [new | existing open #N | existing closed #N]>
+```
+
+The consolidation check stays in the report. The proposals also go in the retro
+commit message (`Proposals:`) and, when the branch has an open PR, in its `## Retro`
+section, so a reviewer sees them without the session; with proposals but nothing
+to commit, step 4 of the issue-branch route still rewrites that section. A retro
+with no proposals and nothing applied says so in one line.
+
+**Outside an issue branch** (no `<N>`, or the route answers `pr`), auto mode writes
+memory only and lists project docs as proposals (D8). Without `<N>` there is no PR
+body to carry them: the report is their only place.
 
 ## Rules
 
 - Never store credentials or secrets. Always reference environment variables.
 - Prefer updating existing procedures over creating duplicates. Check CLAUDE.md and `docs/development/` first.
 - Run `~/.claude/bin/claude-md-index-report.sh` before proposing any new document, and name the candidates examined in the summary. Folding into the document that already describes the mechanism is the default; a new document needs a stated reason why none fit.
-- Fold in via the `Also:` line; append only a new detection, remedy or counterexample. Over the byte budget (`doc-budget-check.sh`), split by theme. Join an open `retro-*` branch that touches the same doc.
+- Fold in via the `Also:` line; append only a new detection, remedy or counterexample. Over the byte budget (`doc-budget-check.sh`), split by theme. On the PR route, join an open `retro-*` branch that touches the same doc.
 - The always-loaded `CLAUDE.md` set is paid for in every session and every sub-agent. Report its net line growth and the byte delta of every touched doc in the summary; `+0` is a good retro, not an empty one.
-- Confirm per artefact group with `AskUserQuestion`; an item the user did not approve is not applied.
-- Project docs go through `retro-pr.sh` (prepare, commit in the worktree, publish): never a commit on the checked-out or base branch, never a merge.
+- Confirm per artefact group with `AskUserQuestion`; an item the user did not approve is not applied. Auto mode applies only what it may and lists the rest as proposals.
+- Project docs follow `retro-pr.sh route`: on the issue-branch route a `retro:` commit on the issue branch (pushed, and the PR's `## Retro` section rewritten, when the branch has an open PR); on the PR route `retro-pr.sh` (prepare, commit in the worktree, publish), never a commit on the checked-out branch. Never a commit on a base or protected branch, never a merge.
 - Keep procedures concise. Future sessions need to scan them quickly.
 - If the session had no knowledge worth capturing, say so. Do not invent artefacts.
 - For design decisions, capture the reasoning and the alternatives considered — not just the final choice.
