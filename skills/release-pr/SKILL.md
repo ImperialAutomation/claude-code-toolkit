@@ -149,11 +149,15 @@ Headings describe **the problem solved**, not the PR. Past releases use
 
 ### AGENT-REVIEW section
 
-Only when RELEASE MACHINERY lists an AGENT-REVIEW template. Then it is mandatory
-when the PR carries `agent-authored` (auto-applied). The
-`agent-pr-checklist` gate fails if the section is missing or any box is
-unticked. Copy the six items from `.github/PULL_REQUEST_TEMPLATE.md` and tick
-each with a **specific justification for this batch**, not a bare `[x]`:
+Mandatory whenever RELEASE MACHINERY lists an AGENT-REVIEW template, whatever
+labels the PR carries; leave it out when it lists none. Do not reason from the
+`agent-authored` label: a release PR opened with `gh pr create` may carry none,
+and the section is enforced anyway. The local `hook-check-agent-review.sh`,
+where the repo registers it, blocks every `gh pr create|edit` whose body lacks
+the section or has a box unticked, and a server-side checklist check, where the
+repo has one, fails on the same body. Copy the six items from
+`.github/PULL_REQUEST_TEMPLATE.md` and tick each with a **specific
+justification for this batch**, not a bare `[x]`:
 
 ```
 - [x] No destructive ops added without a second barrier: `20260812002` drops
@@ -195,11 +199,13 @@ gh pr view <PR> --repo OWNER/NAME --json labels,statusCheckRollup \
   -q '{labels: [.labels[].name], checks: [.statusCheckRollup[] | {name, status, conclusion}]}'
 ```
 
-Expect the repo's own checks to pass. In a repo with the full machinery these
-are `Validate release label`, `agent-pr-checklist`, `agent-pr-label`, `vitest`,
-`tsc --noEmit`, `dependency-audit`; `Auto-merge minor/patch` and
-`Playwright E2E` skip on release PRs; that is normal, not a failure. A repo
-without the machinery has none of the label or checklist checks.
+Expect the repo's own checks to pass. Which checks that are differs per repo:
+take the ones the merge waits for from the `required on <release-branch>:` line
+of REQUIRED CHECKS, not from a fixed list. With semver machinery that usually
+includes `Validate release label`; a repo may or may not run a server-side
+checklist check such as `agent-pr-checklist` (one that relies on the local hook
+alone reports none). Jobs that skip on release PRs, such as an auto-merge job,
+report as skipped; that is normal, not a failure.
 
 The check list can differ from that expectation in three ways. Tell them apart
 before reporting the gates green:
@@ -288,7 +294,8 @@ The tag is annotated, tagged by `github-actions[bot]`, with message
 | Symptom | Cause | Fix |
 |---|---|---|
 | `Validate release label` fails: "no release label" | created without `--label` | `gh pr edit <PR> --add-label release:minor` |
-| `agent-pr-checklist` fails | AGENT-REVIEW section missing, or a box left `[ ]` | restore from `.github/PULL_REQUEST_TEMPLATE.md`, tick every box with a justification |
+| The checklist check fails (repos with a server-side checklist check) | AGENT-REVIEW section missing, or a box left `[ ]` | restore from `.github/PULL_REQUEST_TEMPLATE.md`, tick every box with a justification, `gh pr edit <PR> --body-file <file>` |
+| `hook-check-agent-review.sh` blocks `gh pr create` or `gh pr edit` | AGENT-REVIEW section missing from the `--body-file`, a box left `[ ]`, or the body passed inline | restore from `.github/PULL_REQUEST_TEMPLATE.md` into the body file, tick every box with a justification, rerun with `--body-file` |
 | `dependency-audit` fails | a time-boxed exception expired | check `docs/governance/audit-exceptions.yml`; take the fix if past cooldown, otherwise re-date to the cooldown end; never override the cooldown for a security label |
 | No tag after merge | label removed before merge, or direct push | check the `Semver Tag` run; re-tagging by hand needs care since it becomes the base for the next release |
 | `collect.sh` shows a non-merge commit on the release branch | hotfix landed directly on it | back-merge the release branch into develop before releasing |
