@@ -93,6 +93,21 @@ OUT=$(env GIT_CONFIG_COUNT=1 GIT_CONFIG_PARAMETERS="'a.b=c'" "$BASH" -c '
     . "$1"; git_env_isolate; echo "${GIT_CONFIG_COUNT-unset} ${GIT_CONFIG_PARAMETERS-unset}"' _ "$LIB")
 check "without --keep-config the git config goes too" "unset unset" "$OUT"
 
+# Only the named configuration variables are kept: another listed name that
+# starts with GIT_CONFIG (a later git may add one) is cleared.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_CONFIG_FUTURE=/redirected GIT_CONFIG_COUNT=0 "$BASH" -c '
+    . "$1"; GIT_ENV_NAMES=(GIT_CONFIG_FUTURE GIT_CONFIG_COUNT)
+    git_env_isolate --keep-config; echo "status $? ${GIT_CONFIG_FUTURE-unset} ${GIT_CONFIG_COUNT-unset}"' _ "$LIB")
+check "--keep-config keeps only the named config variables" "status 0 unset 0" "$OUT"
+
+# An unknown argument fails it and clears nothing, so a typo is not silent.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_COMMON_DIR=/redirected GIT_CONFIG_COUNT=0 "$BASH" -c '
+    . "$1"
+    git_env_isolate --keep-configs 2>/dev/null; echo "status $? ${GIT_COMMON_DIR-unset} ${GIT_CONFIG_COUNT-unset}"' _ "$LIB")
+check "an unknown argument fails and changes nothing" "status 1 /redirected 0" "$OUT"
+
 echo "== unset hygiene =="
 # A shell function named like a git variable survives; only the variable goes.
 # shellcheck disable=SC2016 # expanded by the child, not here

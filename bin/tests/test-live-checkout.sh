@@ -93,6 +93,12 @@ check "live_base_branch reads the asked repository's origin/HEAD" "trunk" \
 echo "== the caller's environment stays =="
 check "calling the lib leaves the caller's GIT_COMMON_DIR" "$OTHER/.git" \
     "$(redirected "$OTHER" 'worktree_list "$1" >/dev/null; echo "$GIT_COMMON_DIR"' "$TK")"
+# The lib's git calls keep the caller's git configuration (it may carry a
+# safe.directory the guarded command relies on as well).
+# shellcheck disable=SC2016 # expanded by the child, not here
+check "the lib's git calls keep the caller's GIT_CONFIG_*" "kept" \
+    "$(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=x.y GIT_CONFIG_VALUE_0=kept \
+        bash -c '. "$0"; lc_git -C "$1" config x.y' "$LIB" "$TK")"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

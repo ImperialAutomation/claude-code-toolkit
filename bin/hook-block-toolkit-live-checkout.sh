@@ -65,7 +65,7 @@ echo "$COMMAND" | grep -qE '(checkout|switch|bisect|\<co\>)' || exit 0
 # below describe that repository, and the live checkout would pass unjudged
 # (#372). When it cannot be cleared, git itself is broken: the lib's calls fail
 # too, nothing counts as live, and the command it guards cannot run either.
-git_env_isolate || true
+git_env_isolate --keep-config || true
 
 LIVE_ROOT=$(live_checkout_root)
 [ -z "$LIVE_ROOT" ] && exit 0

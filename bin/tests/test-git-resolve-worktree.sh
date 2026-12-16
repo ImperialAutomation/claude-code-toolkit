@@ -140,7 +140,6 @@ echo "== 3c. failed --issue detection falls back to the caller's tree =="
 # all. Failing here strands the caller with no path, and whatever picks up the
 # pieces is guessing, which is what this script exists to prevent.
 check "unmatched --issue yields the caller's tree" "$MAIN" "$(run "$MAIN" --issue 4242)"
-
 check "unmatched --issue exits 0" "0" "$(run "$MAIN" --issue 4242 >/dev/null 2>&1; echo $?)"
 check "unmatched --issue from a linked tree" "$DEV1" "$(run "$DEV1" --issue 4242)"
 # A hint the user typed is different: that is an explicit instruction, so a miss

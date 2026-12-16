@@ -24,7 +24,9 @@
 # worktree_list and main_worktree_root are the shared parsers of
 # `git worktree list --porcelain` for every script that needs one.
 #
-# Every git call here runs through lc_git, with the git environment cleared:
+# Every git call here runs through lc_git, with the git environment cleared
+# except the caller's git configuration (GIT_CONFIG_*, which can carry a
+# safe.directory the guarded command relies on too):
 # an exported GIT_DIR, GIT_COMMON_DIR or the like would otherwise make git
 # describe that repository instead of the directory asked about, and a guard
 # built on the answer could fail open (#372). The caller's own environment is
@@ -41,7 +43,7 @@
 # and git_env_isolate forks no `git rev-parse --local-env-vars` per git call.
 # A failed load is retried inside lc_git, which then fails the git call.
 lc_git() {
-    ( git_env_isolate && exec git "$@" )
+    ( git_env_isolate --keep-config && exec git "$@" )
 }
 
 # Print the live checkout's absolute top level, or nothing when there is none.
