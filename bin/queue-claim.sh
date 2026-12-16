@@ -86,8 +86,8 @@
 #           edit that fails skips that PR with a warning (its issues are not
 #           claimed in this call; the next one retries the move) and does not
 #           stop the claim.
-#           The open PRs closing the claimed issue are put in the state
-#           `working`. When that fails, the issue's `agent-wip` is dropped
+#           The open `agent-authored` PRs closing the claimed issue are put in
+#           the state `working`; other PRs closing it are left alone. When that fails, the issue's `agent-wip` is dropped
 #           again and the claim exits 1: a rework never runs on a PR that
 #           looks mergeable.
 # pr-state <pr> <state>
@@ -152,6 +152,8 @@ EPIC_LABEL="epic"
 FAILED_LABEL="agent-failed"
 PR_LABEL="agent-pr"
 REWORK_LABEL="agent-rework"
+# PR label /implement puts on every PR it opens; marks the loop's own PRs.
+AUTHORED_LABEL="agent-authored"
 # Labels that make an agent-ready issue unclaimable (#188, D7 for epic; #263
 # for agent-pr; #300 for agent-rework, which only claim --rework takes).
 SKIP_LABELS=("$WIP_LABEL" "$HUMAN_LABEL" "$EPIC_LABEL" "$PR_LABEL" "$REWORK_LABEL")
@@ -474,21 +476,30 @@ promote_handbacks() {
     done <<< "$parsed"
 }
 
-# ensure_state_labels: create each PR state label the repository lacks (#470,
-# D4), once per run. Never --force: an existing label keeps its own colour.
-state_labels_ensured=false
-ensure_state_labels() {
-    local listed present state name
-    $state_labels_ensured && return 0
+# state_label_names: the names of the repository's PR state labels, one per line.
+state_label_names() {
+    local listed
     listed=$(gh label list --search "$STATE_LABEL_PREFIX" --limit "$GH_FETCH_LIMIT" --json name) \
         || gh_fail "list the repository's labels"
-    present=$(jq -r '.[].name' <<< "$listed") || gh_fail "read the repository's labels: $listed"
+    jq -r '.[].name' <<< "$listed" || gh_fail "read the repository's labels: $listed"
+}
+
+# ensure_state_labels: create each PR state label the repository lacks (#470,
+# D4), once per run. Never --force: an existing label keeps its own colour. A
+# failed create is fine when the label exists after all (a concurrent run
+# created it in between).
+state_labels_ensured=false
+ensure_state_labels() {
+    local present state name
+    $state_labels_ensured && return 0
+    present=$(state_label_names) || exit 1
     for state in "${PR_STATES[@]}"; do
         name="$STATE_LABEL_PREFIX$state"
         grep -qxF -- "$name" <<< "$present" && continue
         gh label create "$name" --color "${STATE_COLORS[$state]}" \
-            --description "${STATE_DESCRIPTIONS[$state]}" >/dev/null \
-            || gh_fail "create the label '$name'"
+            --description "${STATE_DESCRIPTIONS[$state]}" >/dev/null && continue
+        present=$(state_label_names) || exit 1
+        grep -qxF -- "$name" <<< "$present" || gh_fail "create the label '$name'"
     done
     state_labels_ensured=true
 }
@@ -506,8 +517,10 @@ pr_number() {
 # and the state's label as the only one of PR_STATES. The draft side comes
 # first when entering `working` (merge blocked as early as possible) and last
 # when leaving it. A failed draft toggle only warns (a plan without drafts).
+# <pr> goes to gh as given, so a URL keeps its own repository; the number is
+# only for the messages.
 set_pr_state() {
-    local pr state="$2" s
+    local target="$1" pr state="$2" s
     local -a edit_args=()
     pr=$(pr_number "$1")
     ensure_state_labels
@@ -519,29 +532,30 @@ set_pr_state() {
         fi
     done
     if [[ "$state" == "$STATE_WORKING" ]]; then
-        gh pr ready "$pr" --undo >/dev/null \
+        gh pr ready "$target" --undo >/dev/null \
             || echo "warning: could not convert PR #$pr to a draft; only its label says '$state'" >&2
     fi
-    gh pr edit "$pr" "${edit_args[@]}" >/dev/null \
+    gh pr edit "$target" "${edit_args[@]}" >/dev/null \
         || gh_fail "set the state '$state' on PR #$pr"
     if [[ "$state" != "$STATE_WORKING" ]]; then
-        gh pr ready "$pr" >/dev/null \
+        gh pr ready "$target" >/dev/null \
             || echo "warning: could not mark PR #$pr ready for review; it stays a draft" >&2
     fi
     return 0
 }
 
-# prs_to_state <N> <state> [<from-state>]: put every open PR closing issue <N>
-# in <state>; with <from-state>, only those currently in that state.
+# prs_to_state <N> <state> <only-label>: put every open PR that closes issue
+# <N> of its own repository and carries <only-label> in <state>. A closing
+# reference to another repository's #<N> does not count.
 prs_to_state() {
-    local listed prs p from=""
-    [[ -n "${3:-}" ]] && from="$STATE_LABEL_PREFIX$3"
-    listed=$(gh pr list --state open --limit "$GH_FETCH_LIMIT" --json number,labels,closingIssuesReferences) \
+    local listed prs p
+    listed=$(gh pr list --state open --limit "$GH_FETCH_LIMIT" --json url,labels,closingIssuesReferences) \
         || gh_fail "list the open PRs closing #$1"
-    prs=$(jq -r --argjson n "$1" --arg from "$from" \
-            '.[] | select(any(.closingIssuesReferences[]; .number == $n))
-                 | select($from == "" or ([.labels[].name] | index([$from])) != null)
-                 | .number' <<< "$listed") \
+    prs=$(jq -r --argjson n "$1" --arg only "$3" \
+            '.[] | (.url | sub("/pull/[0-9]+$"; "/issues/\($n)")) as $issue
+                 | select(any((.closingIssuesReferences // [])[]; .url == $issue))
+                 | select([.labels[].name] | index([$only]) != null)
+                 | .url' <<< "$listed") \
         || gh_fail "read the open PRs closing #$1: $listed"
     for p in $prs; do
         set_pr_state "$p" "$2"
@@ -596,10 +610,12 @@ do_claim() {
         # Our own agent-wip is expected now; judge the rest.
         if claimable "$(grep -vxF -- "$WIP_LABEL" <<< "$after")" \
                 && { ! $needs_priority || prioritized "$after"; }; then
-            # A rework runs on an open PR: make it a draft first (#470). In a
-            # subshell, so a gh failure there returns here to undo the claim.
+            # A rework runs on its open agent PR: make it a draft first (#470);
+            # another PR closing the issue (a tracking PR, a human's) is not
+            # the loop's. In a subshell, so a gh failure there returns here to
+            # undo the claim.
             if [[ "$claim_label" == "$REWORK_LABEL" ]] \
-                    && ! ( prs_to_state "$n" "$STATE_WORKING" ); then
+                    && ! ( prs_to_state "$n" "$STATE_WORKING" "$AUTHORED_LABEL" ); then
                 gh issue edit "$n" --remove-label "$WIP_LABEL" >/dev/null \
                     || echo "warning: could not drop '$WIP_LABEL' from #$n again" >&2
                 gh_fail "put the PR of #$n in the state '$STATE_WORKING'; #$n is not claimed"
@@ -654,7 +670,7 @@ do_release() {
             ;;
         escalated)
             labels=$(labels_of "$issue") || gh_fail "read the labels of #$issue"
-            prs_to_state "$issue" "$STATE_DECISION" "$STATE_WORKING"
+            prs_to_state "$issue" "$STATE_DECISION" "$STATE_LABEL_PREFIX$STATE_WORKING"
             if ! grep -qxF -- "$HUMAN_LABEL" <<< "$labels"; then
                 echo "warning: #$issue was released as escalated but had no '$HUMAN_LABEL'; adding it" >&2
                 edit_args+=(--add-label "$HUMAN_LABEL")
@@ -666,7 +682,7 @@ do_release() {
             ;;
         failed)
             labels=$(labels_of "$issue") || gh_fail "read the labels of #$issue"
-            prs_to_state "$issue" "$STATE_DECISION" "$STATE_WORKING"
+            prs_to_state "$issue" "$STATE_DECISION" "$STATE_LABEL_PREFIX$STATE_WORKING"
             {
                 echo "$COMMENT_MARKER"
                 if grep -qxF -- "$FAILED_LABEL" <<< "$labels"; then
