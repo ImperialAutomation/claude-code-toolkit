@@ -50,6 +50,7 @@ ln -s "$TK" "$T/toolkit-link"
 rm "$HOME/.claude/skills"
 ln -s "$T/toolkit-link/skills" "$HOME/.claude/skills"
 run
+check "chained symlink: exit 0" "0" "$RC"
 check "chained symlink: fully resolved" "$TK" "$OUT"
 
 echo "== skills is a plain directory =="
@@ -72,6 +73,8 @@ ln -s "$T/nowhere/skills" "$HOME/.claude/skills"
 run
 check "dangling: exit 1" "1" "$RC"
 check "dangling: nothing on stdout" "" "$OUT"
+check "dangling: names the dangling link on stderr" "yes" \
+    "$([[ "$ERR" == *"dangling symlink to $T/nowhere/skills"* ]] && echo yes || echo no)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

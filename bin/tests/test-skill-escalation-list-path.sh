@@ -34,7 +34,10 @@ check() { # name expected actual
 LIST='docs/escalation-list\.md'
 PREFIX='<toolkit-root>/'
 RESOLVE='~/.claude/bin/toolkit-root.sh'
-PROMPTING='readlink -f ~/.claude/skills'
+# `readlink [-opts] ~/.claude/skills`, also with $HOME / ${HOME} or a quote,
+# matched on the file with newlines folded to spaces so a reflowed line that
+# splits the command is still caught.
+PROMPTING='readlink[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*["'\'']?(~|\$HOME|\$\{HOME\})/\.claude/skills'
 
 # bad_mentions <repo>: one line per offending file under skills/, sorted:
 #   <path>: bare      a mention without the <toolkit-root>/ prefix
@@ -43,7 +46,7 @@ PROMPTING='readlink -f ~/.claude/skills'
 bad_mentions() {
     local repo="$1" path
     git -C "$repo" ls-files -- skills | while read -r path; do
-        grep -qF "$PROMPTING" "$repo/$path" && echo "$path: readlink"
+        tr '\n' ' ' < "$repo/$path" | grep -qE "$PROMPTING" && echo "$path: readlink"
         grep -qE "$LIST" "$repo/$path" || continue
         if grep -oE "(${PREFIX})?${LIST}" "$repo/$path" | grep -qv "^${PREFIX}"; then
             echo "$path: bare"
@@ -54,7 +57,8 @@ bad_mentions() {
 
 echo "== fixture: the check finds what it should =="
 F="$T/repo"
-mkdir -p "$F/skills/a" "$F/skills/b" "$F/skills/c" "$F/skills/d" "$F/skills/e" "$F/skills/f"
+mkdir -p "$F/skills/a" "$F/skills/b" "$F/skills/c" "$F/skills/d" "$F/skills/e" "$F/skills/f" \
+    "$F/skills/g" "$F/skills/h"
 git -C "$F" init -q
 printf 'Read `docs/escalation-list.md`.\n' > "$F/skills/a/SKILL.md"
 printf 'Root: `~/.claude/bin/toolkit-root.sh`.\nRead `<toolkit-root>/docs/escalation-list.md` and `docs/escalation-list.md`.\n' > "$F/skills/b/SKILL.md"
@@ -62,9 +66,11 @@ printf 'Read `<toolkit-root>/docs/escalation-list.md`.\n' > "$F/skills/c/SKILL.m
 printf 'Root: `~/.claude/bin/toolkit-root.sh`.\nRead `<toolkit-root>/docs/escalation-list.md`.\n' > "$F/skills/d/SKILL.md"
 printf 'Root: parent of `readlink -f ~/.claude/skills`.\nRead `<toolkit-root>/docs/escalation-list.md`.\n' > "$F/skills/e/SKILL.md"
 printf 'Toolkit repo: parent of `readlink -f ~/.claude/skills`.\n' > "$F/skills/f/SKILL.md"
+printf 'Toolkit repo: parent of `readlink -f\n~/.claude/skills`, wrapped.\n' > "$F/skills/g/SKILL.md"
+printf 'Toolkit repo: `readlink "$HOME/.claude/skills"`; not `readlink` alone.\n' > "$F/skills/h/SKILL.md"
 git -C "$F" add -A
 check "fixture reports bare mentions, a missing root definition and readlink" \
-    $'skills/a/SKILL.md: bare\nskills/a/SKILL.md: no-root\nskills/b/SKILL.md: bare\nskills/c/SKILL.md: no-root\nskills/e/SKILL.md: no-root\nskills/e/SKILL.md: readlink\nskills/f/SKILL.md: readlink' \
+    $'skills/a/SKILL.md: bare\nskills/a/SKILL.md: no-root\nskills/b/SKILL.md: bare\nskills/c/SKILL.md: no-root\nskills/e/SKILL.md: no-root\nskills/e/SKILL.md: readlink\nskills/f/SKILL.md: readlink\nskills/g/SKILL.md: readlink\nskills/h/SKILL.md: readlink' \
     "$(bad_mentions "$F")"
 
 echo "== this repository =="

@@ -26,8 +26,9 @@
 #                  `runner` row (the session's own tokens, #270) is not a
 #                  release and never counts;
 #                - the escalation list <toolkit-root>/docs/escalation-list.md
-#                  is not a readable, non-empty file (#440). <toolkit-root> is what
-#                  toolkit-root.sh prints, the resolution the skills use. The cause is machine-wide, so the loop stops before a
+#                  is not a readable, non-empty file (#440). <toolkit-root>
+#                  is what toolkit-root.sh prints, the resolution the skills
+#                  use. The cause is machine-wide, so the loop stops before a
 #                  claim instead of failing every issue it would claim.
 #                Otherwise prints `budget <used>/<budget>` and exits 0. The
 #                first such gate of a session records the loop start in
@@ -124,8 +125,7 @@ escalation_list() {
         return
     fi
     local root
-    root=$("$TOOLKIT_ROOT" 2>/dev/null) || root=""
-    [[ -n "$root" ]] || root=$(dirname "$SKILLS_LINK")
+    root=$("$TOOLKIT_ROOT" 2>/dev/null) || root=$(dirname "$SKILLS_LINK")
     echo "$root/$ESCALATION_LIST_REL"
 }
 

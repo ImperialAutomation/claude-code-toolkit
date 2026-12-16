@@ -390,9 +390,12 @@ anything is proposed. The same idea is often already filed: a retro that propose
 four hook changes which all exist as open issues has produced only duplicates.
 
 Find the toolkit repo root with `~/.claude/bin/toolkit-root.sh` (the parent
-directory of the resolved `~/.claude/skills` symlink). If it fails, or
-`~/.claude/skills` is not a symlink, ask the user for the toolkit repo path. Then read its GitHub slug
-from the remote:
+directory of the resolved `~/.claude/skills` symlink). If it fails, or there is
+no `<toolkit-root>/docs/escalation-list.md` under the root it prints (a plain
+`~/.claude/skills` directory gives `~/.claude`; check with the Read tool, not
+`test -L` or `readlink`, which prompt), ask the user for the toolkit repo path; auto mode asks nothing and
+lists each toolkit candidate as a proposal labelled `toolkit root unknown`.
+Then read its GitHub slug from the remote:
 
 ```bash
 git -C <toolkit-repo-root> remote get-url origin

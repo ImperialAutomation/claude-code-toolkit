@@ -20,7 +20,8 @@
 #
 # Exit codes:
 #   0  root printed
-#   1  ~/.claude/skills does not exist; nothing on stdout, the reason on stderr
+#   1  ~/.claude/skills does not exist or is a dangling symlink; nothing on
+#      stdout, the reason on stderr
 #   2  usage error
 
 set -uo pipefail
@@ -34,6 +35,11 @@ esac
 if [[ $# -ne 0 ]]; then
     echo "usage: $(basename "$0")" >&2
     exit 2
+fi
+
+if [[ -L "$SKILLS_LINK" && ! -e "$SKILLS_LINK" ]]; then
+    echo "toolkit root unknown: $SKILLS_LINK is a dangling symlink to $(readlink "$SKILLS_LINK") (checkout moved? remove the link, then run install.sh)" >&2
+    exit 1
 fi
 
 if [[ ! -e "$SKILLS_LINK" ]]; then
