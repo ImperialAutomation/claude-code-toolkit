@@ -68,6 +68,8 @@ echo "$COMMAND" | grep -qE '(checkout|switch|bisect|\<co\>)' || exit 0
 # cannot hide it (#372). Its git directory holds the HEAD a checkout moves.
 # The target tree is judged in the caller's environment instead (in_live_tree):
 # that is the environment the guarded command runs in.
+# Loaded once here, so the lib's calls in the subshells below reuse the list.
+git_env_load || true
 LIVE_ROOT=$(live_checkout_root)
 [ -z "$LIVE_ROOT" ] && exit 0
 LIVE_GIT_DIR=$(lc_git -C "$LIVE_ROOT" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
@@ -261,7 +263,10 @@ judge_git() { # cwd words...
     if [ "$sub" = checkout ]; then
         [ ${#positional[@]} -gt 1 ] && return 0
         # A lone argument that is no commit is a path; git reads it that way too.
-        lc_git -C "$LIVE_ROOT" rev-parse --verify -q "${positional[0]}^{commit}" >/dev/null 2>&1 || return 0
+        # Resolved in the caller's environment, like in_live_tree and the
+        # guarded command: an exported GIT_DIR decides which repository's
+        # refs the argument names.
+        git -C "$dir" rev-parse --verify -q "${positional[0]}^{commit}" >/dev/null 2>&1 || return 0
     fi
     block "$LIVE_ROOT" "$base"
 }

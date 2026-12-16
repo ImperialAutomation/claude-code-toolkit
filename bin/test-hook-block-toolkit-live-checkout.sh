@@ -34,6 +34,8 @@ git init -q -b main "$OTHER"
 git -C "$OTHER" config user.email test@example.com
 git -C "$OTHER" config user.name test
 git -C "$OTHER" commit -q --allow-empty -m init
+# A branch only the unrelated repository has.
+git -C "$OTHER" branch ow
 
 LIVE_HOME="$BASE/home"
 mkdir -p "$LIVE_HOME/.claude"
@@ -211,6 +213,9 @@ check 2 "GIT_DIR at live: switch feature"         "$OTHER" "git switch feature"
 # would write the other repository's files into the live checkout.
 REDIRECT=(GIT_DIR="$OTHER/.git")
 check 2 "GIT_DIR elsewhere, cwd live: switch -c"  "$TK" "git switch -c x"
+# The lone checkout argument is resolved in that repository too: a branch only
+# it has is a branch to git, not a path.
+check 2 "GIT_DIR elsewhere, cwd live: checkout <its branch>" "$TK" "git checkout ow"
 REDIRECT=()
 
 # The hook must only ever judge, never act.
