@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests for secret-scan.sh path arguments.
+# Tests for secret-scan.sh path arguments and the ripgrep requirement.
 #
 # Usage:
 #   bin/tests/test-secret-scan.sh
@@ -18,13 +18,6 @@ if [[ ! -f "$SCRIPT" ]]; then
     exit 1
 fi
 
-# The scanner shells out to ripgrep. Without it every scan comes back empty,
-# so the "finds the planted key" checks would fail for the wrong reason.
-if ! command -v rg >/dev/null 2>&1; then
-    echo "ripgrep (rg) not on PATH: secret-scan.sh cannot scan without it" >&2
-    exit 1
-fi
-
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
@@ -34,6 +27,26 @@ check() { # name expected actual
     else echo "  FAIL: $1 (expected '$2', got '$3')"; FAIL=$((FAIL+1)); fi
 }
 contains() { case "$1" in *"$2"*) echo yes ;; *) echo no ;; esac; }
+
+# Runs before the ripgrep guard below: this case needs no rg at all.
+# An empty PATH models "not installed" exactly; bash is called by absolute path.
+echo "== 0. ripgrep missing: exit 2, no verdict =="
+BASH_BIN=$(command -v bash)
+mkdir -p "$T/nobin" "$T/norg"
+printf 'def add(a, b):\n    return a + b\n' > "$T/norg/util.py"
+OUT=$(env PATH="$T/nobin" "$BASH_BIN" "$SCRIPT" "$T/norg" 2>&1)
+RC=$(env PATH="$T/nobin" "$BASH_BIN" "$SCRIPT" "$T/norg" >/dev/null 2>&1; echo $?)
+ERR=$(env PATH="$T/nobin" "$BASH_BIN" "$SCRIPT" "$T/norg" 2>&1 >/dev/null)
+check "missing rg exits 2" "2" "$RC"
+check "message names ripgrep" "yes" "$(contains "$ERR" "ripgrep")"
+check "no Result: line" "no" "$(contains "$OUT" "Result:")"
+
+# The scanner shells out to ripgrep. Without it every scan comes back empty,
+# so the "finds the planted key" checks would fail for the wrong reason.
+if ! command -v rg >/dev/null 2>&1; then
+    echo "ripgrep (rg) not on PATH: secret-scan.sh cannot scan without it" >&2
+    exit 1
+fi
 
 FAKE_KEY="sk_""live_""abcdefghijklmnop1234"
 
