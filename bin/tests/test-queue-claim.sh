@@ -13,6 +13,9 @@
 #   gh issue view <N> --json state,labels
 #   gh issue edit <N> [--add-label X]... [--remove-label X]...
 #   gh issue comment <N> --body-file <file>   appended to $STUB/comments/<N>
+# PRs live in $STUB/prs/<P>/ (`labels`, `closes`, `draft` when a draft) for
+# `gh pr list|edit|ready [--undo]`; the repository's labels in
+# $STUB/repo-labels for `gh label list|create`.
 # Races are simulated with hooks: $STUB/after-list runs after a list call,
 # $STUB/after-claim-<N> after agent-wip is added to <N>. $STUB/fail-<cmd>
 # (list, view, edit, comment) makes that call fail. Every call is logged as
@@ -124,7 +127,22 @@ case "$1" in
                         *) echo "unexpected pr edit arg: $1" >&2; exit 1 ;;
                     esac
                 done ;;
+            ready)
+                p="$1"; shift
+                [[ -d "$P/$p" ]] || { echo "no PR $p" >&2; exit 1; }
+                if [[ "${1:-}" == "--undo" ]]; then touch "$P/$p/draft"; else rm -f "$P/$p/draft"; fi ;;
             *) echo "unexpected gh pr call: $cmd $*" >&2; exit 1 ;;
+        esac
+        exit 0 ;;
+    label)
+        cmd="$2"; shift 2
+        [[ -e "$STUB/fail-label-$cmd" ]] && { echo "gh: network down" >&2; exit 1; }
+        touch "$STUB/repo-labels"
+        case "$cmd" in
+            list) file_labels_json "$STUB/repo-labels" ;;
+            create) grep -qxF -- "$1" "$STUB/repo-labels" && { echo "label already exists" >&2; exit 1; }
+                    echo "$1" >> "$STUB/repo-labels" ;;
+            *) echo "unexpected gh label call: $cmd $*" >&2; exit 1 ;;
         esac
         exit 0 ;;
 esac
@@ -201,7 +219,14 @@ export PATH="$STUB/bin:$PATH"
 
 export QUEUE_RUNS_LOG="$T/queue-runs.tsv"
 export CLAUDE_CODE_SESSION_ID="sess-1"
-reset_stub() { rm -rf "$STUB/issues" "$STUB/prs" "$STUB/comments" "$STUB"/after-* "$STUB"/fail-* "$STUB/calls" "$QUEUE_RUNS_LOG"; mkdir -p "$STUB/issues"; }
+# The release tests name PRs 77 and 78 (closing no issue); `release pr|rework`
+# sets their state, so they exist in every fixture.
+reset_stub() {
+    rm -rf "$STUB/issues" "$STUB/prs" "$STUB/comments" "$STUB"/after-* "$STUB"/fail-* "$STUB/calls" \
+        "$STUB/repo-labels" "$QUEUE_RUNS_LOG"
+    mkdir -p "$STUB/issues"
+    pr 77 ""; pr 78 ""
+}
 # pr <P> <closes> [label...]: an open PR closing the comma-separated issues
 pr() {
     local p="$1" closes="$2"; shift 2
@@ -212,6 +237,10 @@ pr() {
     echo '[]' > "$STUB/prs/$p/comments.json"
 }
 pr_labels() { sort "$STUB/prs/$1/labels" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+pr_draft() { [[ -e "$STUB/prs/$1/draft" ]] && echo yes || echo no; }
+draft_pr() { touch "$STUB/prs/$1/draft"; }
+repo_labels() { sort "$STUB/repo-labels" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+STATE_LABELS=(queue:needs-decision queue:ready queue:working)
 # add_comment <json-file> <id> <created> <updated> <user-type> <body>
 add_comment() {
     [[ -f "$1" ]] || echo '[]' > "$1"
@@ -858,7 +887,7 @@ check "reply after the card: exit 0" "0" "$RC"
 check "reply after the card: the issue is claimed" "17" "$OUT"
 check "reply after the card: needs-human off the issue, agent-rework on, claimed" \
     "agent-pr agent-rework agent-wip" "$(labels_of 17)"
-check "reply after the card: needs-human off the PR" "" "$(pr_labels 42)"
+check "reply after the card: needs-human off the PR, state working (#470)" "queue:working" "$(pr_labels 42)"
 check "reply after the card: stderr names the PR and the reply" "yes yes" \
     "$(contains "$ERR" "PR #42") $(contains "$ERR" "$REPLY_URL")"
 check "reply in the answer format: no warning" "no" "$(contains "$ERR" "warning")"
@@ -934,7 +963,7 @@ pr 42 17 agent-rework
 run claim --rework
 check "PR label: the closing issue is claimed" "17" "$OUT"
 check "PR label: moved to the issue" "agent-pr agent-rework agent-wip" "$(labels_of 17)"
-check "PR label: removed from the PR" "" "$(pr_labels 42)"
+check "PR label: removed from the PR, state working (#470)" "queue:working" "$(pr_labels 42)"
 check "PR label: stderr names the PR" "yes" "$(contains "$ERR" "PR #42")"
 run claim --rework
 check "PR label: not claimed twice" "" "$OUT"
@@ -947,7 +976,7 @@ run claim --rework
 check "PR label, two closing issues: the older is claimed" "17" "$OUT"
 check "PR label, two closing issues: needs-human off #17" "agent-failed agent-pr agent-rework agent-wip" "$(labels_of 17)"
 check "PR label, two closing issues: #18 moved too" "agent-pr agent-rework" "$(labels_of 18)"
-check "PR label: needs-human and agent-rework off the PR" "" "$(pr_labels 42)"
+check "PR label: needs-human and agent-rework off the PR, state working" "queue:working" "$(pr_labels 42)"
 
 reset_stub
 issue 17 2026-01-01 agent-pr agent-wip
@@ -984,7 +1013,7 @@ rm -f "$STUB/fail-pr-edit"
 run claim --rework
 check "retry after a failed PR edit: claimed" "17" "$OUT"
 check "retry after a failed PR edit: issue labels moved once" "agent-pr agent-rework agent-wip" "$(labels_of 17)"
-check "retry after a failed PR edit: PR cleared" "" "$(pr_labels 42)"
+check "retry after a failed PR edit: PR cleared, state working" "queue:working" "$(pr_labels 42)"
 
 reset_stub
 issue 17 2026-01-01 agent-pr needs-human
@@ -996,7 +1025,7 @@ touch "$STUB/fail-pr-edit-42"
 run claim --rework
 check "one hand-back fails: exit 0" "0" "$RC"
 check "one hand-back fails: the other hand-back is claimed first" "18" "$OUT"
-check "one hand-back fails: the other PR is cleared" "" "$(pr_labels 43)"
+check "one hand-back fails: the other PR is cleared, state working" "queue:working" "$(pr_labels 43)"
 check "one hand-back fails: the failed PR keeps its labels" "agent-rework needs-human" "$(pr_labels 42)"
 run claim --rework
 check "one hand-back fails: an issue-side rework is still claimed" "19" "$OUT"
@@ -1035,6 +1064,151 @@ pr 42 17 agent-rework
 run claim
 check "plain claim never reads the PRs" "no" "$(contains "$(cat "$STUB/calls")" "pr list")"
 check "plain claim leaves the PR label" "agent-rework" "$(pr_labels 42)"
+
+echo "== 11k. PR state: pr-state (#470) =="
+reset_stub
+pr 42 17
+run pr-state 42 working
+check "pr-state working: exit 0" "0" "$RC"
+check "pr-state working: the PR is a draft" "yes" "$(pr_draft 42)"
+check "pr-state working: queue:working is its only state label" "queue:working" "$(pr_labels 42)"
+check "pr-state: missing state labels created" "${STATE_LABELS[*]}" "$(repo_labels)"
+
+pr 42 17 needs-human queue:working
+draft_pr 42
+rm -f "$STUB/calls"
+run pr-state https://github.com/o/r/pull/42 ready
+check "pr-state ready by URL: exit 0" "0" "$RC"
+check "pr-state ready: ready for review" "no" "$(pr_draft 42)"
+check "pr-state ready: queue:working swapped for queue:ready, other labels kept" \
+    "needs-human queue:ready" "$(pr_labels 42)"
+check "pr-state, labels present: none created again" "0" "$(grep -c 'label create' "$STUB/calls")"
+
+run pr-state 42 needs-decision
+check "pr-state needs-decision: only queue:needs-decision" "needs-human queue:needs-decision" "$(pr_labels 42)"
+check "pr-state needs-decision: ready for review" "no" "$(pr_draft 42)"
+run pr-state 42 working
+check "pr-state back to working: draft with queue:working only" "yes needs-human queue:working" \
+    "$(pr_draft 42) $(pr_labels 42)"
+
+reset_stub
+pr 42 17
+touch "$STUB/fail-pr-ready"
+run pr-state 42 working
+check "draft conversion fails: exit 0" "0" "$RC"
+check "draft conversion fails: warns" "yes" "$(contains "$ERR" "warning: could not convert PR #42 to a draft")"
+check "draft conversion fails: the label still says working" "queue:working" "$(pr_labels 42)"
+
+reset_stub
+pr 42 17
+touch "$STUB/fail-pr-edit-42"
+run pr-state 42 ready
+check "label edit fails: exit 1" "1" "$RC"
+check "label edit fails: stderr names the PR" "yes" "$(contains "$ERR" "PR #42")"
+
+reset_stub
+pr 42 17
+touch "$STUB/fail-label-create"
+run pr-state 42 ready
+check "label create fails: exit 1" "1" "$RC"
+check "label create fails: PR untouched" "" "$(pr_labels 42)"
+
+reset_stub
+pr 42 17
+run pr-state 42 merged
+check "pr-state with an unknown state: exit 2" "2" "$RC"
+run pr-state 42
+check "pr-state without a state: exit 2" "2" "$RC"
+run pr-state 42 ready extra
+check "pr-state with an extra argument: exit 2" "2" "$RC"
+run --tokens "$TOK" pr-state 42 ready
+check "pr-state with a release option: exit 2" "2" "$RC"
+check "pr-state usage errors: no gh call" "no" "$([[ -e "$STUB/calls" ]] && echo yes || echo no)"
+
+echo "== 11l. PR state at release and rework claim (#470) =="
+for outcome in pr rework; do
+    reset_stub
+    issue 3 2026-01-01 agent-ready agent-rework agent-wip
+    pr 77 3 queue:working
+    draft_pr 77
+    run release 3 "$outcome" https://github.com/o/r/pull/77
+    check "$outcome without a note: exit 0" "0" "$RC"
+    check "$outcome without a note: ready for review with queue:ready only" "no queue:ready" \
+        "$(pr_draft 77) $(pr_labels 77)"
+
+    reset_stub
+    issue 3 2026-01-01 agent-ready agent-rework agent-wip
+    pr 77 3 queue:working
+    draft_pr 77
+    run release 3 "$outcome" https://github.com/o/r/pull/77 "$MSG"
+    check "$outcome with a note: exit 0" "0" "$RC"
+    check "$outcome with a note: ready for review with queue:needs-decision only" "no queue:needs-decision" \
+        "$(pr_draft 77) $(pr_labels 77)"
+done
+
+reset_stub
+issue 3 2026-01-01 agent-ready agent-wip
+touch "$STUB/fail-pr-edit-77"
+run release 3 pr https://github.com/o/r/pull/77
+check "release pr, PR state fails: exit 1" "1" "$RC"
+check "release pr, PR state fails: claim kept" "agent-ready agent-wip" "$(labels_of 3)"
+check "release pr, PR state fails: no comment" "" "$(comments_of 3)"
+
+for outcome in escalated failed; do
+    reset_stub
+    issue 3 2026-01-01 agent-pr agent-rework agent-wip
+    pr 42 3 queue:working
+    draft_pr 42
+    pr 43 3 queue:ready
+    pr 44 9 queue:working
+    draft_pr 44
+    if [[ "$outcome" == failed ]]; then run release 3 failed "$MSG"; else run release 3 escalated; fi
+    check "$outcome: exit 0" "0" "$RC"
+    check "$outcome: the working PR closing the issue gets queue:needs-decision, ready for review" \
+        "no queue:needs-decision" "$(pr_draft 42) $(pr_labels 42)"
+    check "$outcome: a PR closing the issue in another state is left alone" "queue:ready" "$(pr_labels 43)"
+    check "$outcome: another issue's working PR is left alone" "yes queue:working" "$(pr_draft 44) $(pr_labels 44)"
+done
+
+reset_stub
+issue 3 2026-01-01 agent-ready agent-wip
+run release 3 escalated
+check "escalated without a PR: no label call" "0" "$(grep -c '|label ' "$STUB/calls")"
+
+reset_stub
+issue 3 2026-01-01 agent-ready agent-wip
+pr 42 3 queue:working
+touch "$STUB/fail-pr-list"
+run release 3 escalated
+check "escalated, PR list fails: exit 1" "1" "$RC"
+check "escalated, PR list fails: claim kept" "yes" "$(has 3 agent-wip)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework
+pr 42 17 queue:ready
+pr 43 9 queue:ready
+run claim --rework
+check "rework claim: claimed" "17" "$OUT"
+check "rework claim: its PR back to draft with queue:working only" "yes queue:working" \
+    "$(pr_draft 42) $(pr_labels 42)"
+check "rework claim: another issue's PR left alone" "no queue:ready" "$(pr_draft 43) $(pr_labels 43)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr
+pr 42 17 agent-rework queue:needs-decision
+run claim --rework
+check "hand-back on the PR: claimed" "17" "$OUT"
+check "hand-back on the PR: draft with queue:working only" "yes queue:working" \
+    "$(pr_draft 42) $(pr_labels 42)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework
+pr 42 17 queue:ready
+touch "$STUB/fail-pr-edit-42"
+run claim --rework
+check "rework claim, PR state fails: exit 1" "1" "$RC"
+check "rework claim, PR state fails: nothing printed" "" "$OUT"
+check "rework claim, PR state fails: claim dropped again" "no" "$(has 17 agent-wip)"
 
 echo "== 12. release: exit 0 and no temp file left, every outcome =="
 # The comment body is a mktemp file; its EXIT trap must still find it once

@@ -7,10 +7,22 @@
 #   queue-claim.sh [--repo <dir>] [<release-options>] release <N> rework <url> [<message-file>]
 #   queue-claim.sh [--repo <dir>] [<release-options>] release <N> escalated
 #   queue-claim.sh [--repo <dir>] [<release-options>] release <N> failed <message-file>
+#   queue-claim.sh [--repo <dir>] pr-state <pr> working|needs-decision|ready
 #   queue-claim.sh [--tokens <json-file>] log-runner
 #
 # Works on the GitHub repository of <dir> (default: the current directory).
 # The labels are described in docs/escalation-list.md.
+#
+# PR state (#470): a loop PR carries exactly one of three labels, set at every
+# transition, so the PR list shows whether the human can merge it:
+#   working         draft + `queue:working`: a sub-agent of the loop works on
+#                   it; GitHub does not merge a draft
+#   needs-decision  ready for review + `queue:needs-decision`: answer first
+#   ready           ready for review + `queue:ready`: may be merged
+# Setting one removes the other two. A missing state label is created in the
+# repository (never with --force). A failed draft conversion (a plan without
+# drafts) is a warning: the label still shows the state. A failed label edit
+# is exit 1.
 #
 # Release options, each optional; all but --tokens only fill run log columns:
 # --tokens <json-file>         the `agent-tokens.py --json` output for the
@@ -74,12 +86,22 @@
 #           edit that fails skips that PR with a warning (its issues are not
 #           claimed in this call; the next one retries the move) and does not
 #           stop the claim.
-# release   Ends a claim; every outcome drops `agent-wip`:
+#           The open PRs closing the claimed issue are put in the state
+#           `working`. When that fails, the issue's `agent-wip` is dropped
+#           again and the claim exits 1: a rework never runs on a PR that
+#           looks mergeable.
+# pr-state <pr> <state>
+#           Puts the PR (a number or a .../pull/<n> URL) in <state>. The issue
+#           sub-agent runs it with `working` right after it opens the PR.
+# release   Ends a claim; every outcome drops `agent-wip`. The PR state is
+#           set first, so a failure there leaves the claim in place:
 #   pr <url>               comments with the PR link and swaps `agent-ready`
 #                          for `agent-pr`, so no later claim opens a second
 #                          PR. A PR closed unmerged needs a human to swap
 #                          them back. The `agent-pr` label must exist in the
-#                          repository.
+#                          repository. The PR state becomes `ready`, or
+#                          `needs-decision` with a message file (also for
+#                          `rework`).
 #   pr <url> <message-file>
 #                          the same, and also adds `needs-human` and puts the
 #                          file's text (why a human must look, e.g. a review
@@ -103,6 +125,8 @@
 #                          the issue returns to the queue for one retry. When
 #                          it already has `agent-failed`: adds `needs-human`
 #                          as well, so no later claim takes it (#188, D5).
+#   escalated and failed put every open PR closing <N> that is still
+#   `working` in the state `needs-decision`; other PRs are left alone.
 # log-runner  Appends the runner session's own row to the run log (#270),
 #           without any gh call: empty issue and PR URL, outcome `runner`,
 #           the four token totals and agent count from --tokens (the
@@ -162,9 +186,26 @@ REVIEW_VERDICTS=(APPROVE BLOCKING HUMAN error)
 # Outcome of the runner session's own row (#270); queue-budget.sh does not
 # count it as a release.
 RUNNER_OUTCOME="runner"
+# PR state (#470): exactly one state label on a loop PR. Each state's label is
+# the prefix plus its name.
+STATE_WORKING="working"
+STATE_DECISION="needs-decision"
+STATE_READY="ready"
+PR_STATES=("$STATE_WORKING" "$STATE_DECISION" "$STATE_READY")
+STATE_LABEL_PREFIX="queue:"
+declare -A STATE_COLORS=(
+    [$STATE_WORKING]="fbca04"
+    [$STATE_DECISION]="d93f0b"
+    [$STATE_READY]="0e8a16"
+)
+declare -A STATE_DESCRIPTIONS=(
+    [$STATE_WORKING]="Queue runner at work on this PR (draft); do not merge"
+    [$STATE_DECISION]="Queue runner waits on a human decision; answer before merging"
+    [$STATE_READY]="Queue runner is done; ready to merge"
+)
 
 usage() {
-    echo "usage: $(basename "$0") [--repo <dir>] claim [--rework] | [<release-options>] release <N> pr|rework <url> [<message-file>] | ... release <N> escalated | ... release <N> failed <message-file> | [--tokens <json-file>] log-runner (see --help)" >&2
+    echo "usage: $(basename "$0") [--repo <dir>] claim [--rework] | [<release-options>] release <N> pr|rework <url> [<message-file>] | ... release <N> escalated | ... release <N> failed <message-file> | pr-state <pr> $(IFS='|'; echo "${PR_STATES[*]}") | [--tokens <json-file>] log-runner (see --help)" >&2
     exit 2
 }
 
@@ -204,6 +245,15 @@ valid_verdict() {
     local v
     for v in "${REVIEW_VERDICTS[@]}"; do
         [[ "$1" == "$v" ]] && return 0
+    done
+    return 1
+}
+
+# valid_state <value>: one of PR_STATES.
+valid_state() {
+    local s
+    for s in "${PR_STATES[@]}"; do
+        [[ "$1" == "$s" ]] && return 0
     done
     return 1
 }
@@ -315,6 +365,13 @@ case "$command" in
         review_token_columns=("${phase_columns[@]}")
         fix_token_columns=("${phase_columns[@]}")
         ;;
+    pr-state)
+        [[ $# -eq 2 && -n "$1" ]] || usage
+        pr_arg="$1"; state_arg="$2"
+        valid_state "$state_arg" \
+            || { echo "error: state must be one of ${PR_STATES[*]}: '$state_arg'" >&2; usage; }
+        $release_options && { echo "error: --tokens, --review* and --fix-tokens belong to release" >&2; usage; }
+        ;;
     *) echo "unknown command: $command" >&2; usage ;;
 esac
 
@@ -417,6 +474,80 @@ promote_handbacks() {
     done <<< "$parsed"
 }
 
+# ensure_state_labels: create each PR state label the repository lacks (#470,
+# D4), once per run. Never --force: an existing label keeps its own colour.
+state_labels_ensured=false
+ensure_state_labels() {
+    local listed present state name
+    $state_labels_ensured && return 0
+    listed=$(gh label list --search "$STATE_LABEL_PREFIX" --limit "$GH_FETCH_LIMIT" --json name) \
+        || gh_fail "list the repository's labels"
+    present=$(jq -r '.[].name' <<< "$listed") || gh_fail "read the repository's labels: $listed"
+    for state in "${PR_STATES[@]}"; do
+        name="$STATE_LABEL_PREFIX$state"
+        grep -qxF -- "$name" <<< "$present" && continue
+        gh label create "$name" --color "${STATE_COLORS[$state]}" \
+            --description "${STATE_DESCRIPTIONS[$state]}" >/dev/null \
+            || gh_fail "create the label '$name'"
+    done
+    state_labels_ensured=true
+}
+
+# pr_number <pr>: the number of a .../pull/<n> URL, else the argument itself.
+pr_number() {
+    if [[ "$1" =~ /pull/([0-9]+)/?$ ]]; then
+        echo "${BASH_REMATCH[1]}"
+    else
+        echo "$1"
+    fi
+}
+
+# set_pr_state <pr> <state>: draft for `working`, ready for review otherwise,
+# and the state's label as the only one of PR_STATES. The draft side comes
+# first when entering `working` (merge blocked as early as possible) and last
+# when leaving it. A failed draft toggle only warns (a plan without drafts).
+set_pr_state() {
+    local pr state="$2" s
+    local -a edit_args=()
+    pr=$(pr_number "$1")
+    ensure_state_labels
+    for s in "${PR_STATES[@]}"; do
+        if [[ "$s" == "$state" ]]; then
+            edit_args+=(--add-label "$STATE_LABEL_PREFIX$s")
+        else
+            edit_args+=(--remove-label "$STATE_LABEL_PREFIX$s")
+        fi
+    done
+    if [[ "$state" == "$STATE_WORKING" ]]; then
+        gh pr ready "$pr" --undo >/dev/null \
+            || echo "warning: could not convert PR #$pr to a draft; only its label says '$state'" >&2
+    fi
+    gh pr edit "$pr" "${edit_args[@]}" >/dev/null \
+        || gh_fail "set the state '$state' on PR #$pr"
+    if [[ "$state" != "$STATE_WORKING" ]]; then
+        gh pr ready "$pr" >/dev/null \
+            || echo "warning: could not mark PR #$pr ready for review; it stays a draft" >&2
+    fi
+    return 0
+}
+
+# prs_to_state <N> <state> [<from-state>]: put every open PR closing issue <N>
+# in <state>; with <from-state>, only those currently in that state.
+prs_to_state() {
+    local listed prs p from=""
+    [[ -n "${3:-}" ]] && from="$STATE_LABEL_PREFIX$3"
+    listed=$(gh pr list --state open --limit "$GH_FETCH_LIMIT" --json number,labels,closingIssuesReferences) \
+        || gh_fail "list the open PRs closing #$1"
+    prs=$(jq -r --argjson n "$1" --arg from "$from" \
+            '.[] | select(any(.closingIssuesReferences[]; .number == $n))
+                 | select($from == "" or ([.labels[].name] | index([$from])) != null)
+                 | .number' <<< "$listed") \
+        || gh_fail "read the open PRs closing #$1: $listed"
+    for p in $prs; do
+        set_pr_state "$p" "$2"
+    done
+}
+
 do_claim() {
     local skip_filter priorities listed n rank triaged before after
     local -a candidates=()
@@ -465,6 +596,14 @@ do_claim() {
         # Our own agent-wip is expected now; judge the rest.
         if claimable "$(grep -vxF -- "$WIP_LABEL" <<< "$after")" \
                 && { ! $needs_priority || prioritized "$after"; }; then
+            # A rework runs on an open PR: make it a draft first (#470). In a
+            # subshell, so a gh failure there returns here to undo the claim.
+            if [[ "$claim_label" == "$REWORK_LABEL" ]] \
+                    && ! ( prs_to_state "$n" "$STATE_WORKING" ); then
+                gh issue edit "$n" --remove-label "$WIP_LABEL" >/dev/null \
+                    || echo "warning: could not drop '$WIP_LABEL' from #$n again" >&2
+                gh_fail "put the PR of #$n in the state '$STATE_WORKING'; #$n is not claimed"
+            fi
             echo "$n"
             return 0
         fi
@@ -489,6 +628,11 @@ do_release() {
 
     case "$outcome" in
         pr|rework)
+            if [[ -n "$message_file" ]]; then
+                set_pr_state "$pr_url" "$STATE_DECISION"
+            else
+                set_pr_state "$pr_url" "$STATE_READY"
+            fi
             if [[ "$outcome" == pr ]]; then
                 edit_args+=(--remove-label "$READY_LABEL" --add-label "$PR_LABEL")
                 what="opened $pr_url for this issue"
@@ -510,6 +654,7 @@ do_release() {
             ;;
         escalated)
             labels=$(labels_of "$issue") || gh_fail "read the labels of #$issue"
+            prs_to_state "$issue" "$STATE_DECISION" "$STATE_WORKING"
             if ! grep -qxF -- "$HUMAN_LABEL" <<< "$labels"; then
                 echo "warning: #$issue was released as escalated but had no '$HUMAN_LABEL'; adding it" >&2
                 edit_args+=(--add-label "$HUMAN_LABEL")
@@ -521,6 +666,7 @@ do_release() {
             ;;
         failed)
             labels=$(labels_of "$issue") || gh_fail "read the labels of #$issue"
+            prs_to_state "$issue" "$STATE_DECISION" "$STATE_WORKING"
             {
                 echo "$COMMENT_MARKER"
                 if grep -qxF -- "$FAILED_LABEL" <<< "$labels"; then
@@ -598,5 +744,6 @@ log_run() {
 case "$command" in
     claim) do_claim ;;
     release) do_release ;;
+    pr-state) set_pr_state "$pr_arg" "$state_arg" ;;
     log-runner) log_run || exit 1 ;;
 esac
