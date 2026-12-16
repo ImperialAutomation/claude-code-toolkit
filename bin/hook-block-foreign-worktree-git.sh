@@ -74,7 +74,7 @@ echo "$COMMAND" | grep -qE -- '-C[= ]|--git-dir[= ]' || exit 0
 # same reason. `stash` is here because `stash push` REMOVES changes from the tree
 # (`stash list`/`show` are read-only and filtered out below).
 #
-# pop/apply/drop are excluded from this list and judged separately above, on the
+# pop/apply/drop are excluded from this list and judged separately below, on the
 # entry's origin branch rather than on the target path. They do not remove
 # anything from the target tree — they ADD to it — so the cross-tree reasoning
 # here does not apply, and treating them as destructive-by-path blocked restoring
@@ -120,9 +120,35 @@ fi
 
 echo "$COMMAND" | grep -qE "$DESTRUCTIVE_RE" || exit 0
 
+# --- Stash exemptions release only their own verb (#431) --------------------
+#
+# The stash exemptions below used to end the hook for the WHOLE line, so a
+# destructive command chained beside them passed:
+#   git -C <sibling> reset --hard; git stash list
+# Now an exemption only ends the hook when nothing ELSE on the line is
+# destructive: the exempted `stash <verb>` words and every `stash@{N}` ref (whose
+# `stash` would match `stash\b`) are removed from a copy of the line, and
+# DESTRUCTIVE_RE runs on the rest. Anything left falls through to the checks
+# below, so this can only turn an allow into a further check, never the reverse.
+# Per-invocation precision is the parser of #419.
+STASH_READONLY_RE='stash[[:space:]]+(list|show)\b'
+STASH_RESTORE_RE='stash[[:space:]]+(pop|apply|drop)\b'
+STASH_REF_RE='stash@\{[0-9]+\}'
+
+# True when the line, without the stash words matching $1 and without stash@{N}
+# refs, still holds a destructive verb.
+destructive_besides() {
+    echo "$COMMAND" | sed -E -e "s/$1//g" -e "s/$STASH_REF_RE//g" | grep -qE "$DESTRUCTIVE_RE"
+}
+
 # Read-only stash subcommands. Bare `git stash` is NOT here: it stashes the whole
 # tree, which is exactly the destructive case. Only the inspecting verbs are safe.
-echo "$COMMAND" | grep -qE 'stash[[:space:]]+(list|show)\b' && exit 0
+# Only list/show are removed here, so a pop/apply/drop on the same line still
+# reaches the origin check below.
+if echo "$COMMAND" | grep -qE "$STASH_READONLY_RE" \
+   && ! destructive_besides "$STASH_READONLY_RE"; then
+    exit 0
+fi
 
 # --- Restoring a stash raised in another worktree ---------------------------
 #
@@ -145,7 +171,7 @@ echo "$COMMAND" | grep -qE 'stash[[:space:]]+(list|show)\b' && exit 0
 # half — the entry becomes visible to siblings, but nothing is applied anywhere
 # and the owner can still restore it. Blocking it would forbid routine work in
 # every linked worktree to prevent a hazard that only materialises on restore.
-if echo "$COMMAND" | grep -qE 'stash[[:space:]]+(pop|apply|drop)\b'; then
+if echo "$COMMAND" | grep -qE "$STASH_RESTORE_RE"; then
     STASH_TARGET=$(echo "$COMMAND" | grep -oE -- '-C[= ]+[^ ]+' | head -1 | sed -E 's/-C[= ]+//' || true)
     STASH_TARGET="${STASH_TARGET%\"}"; STASH_TARGET="${STASH_TARGET#\"}"
     STASH_TARGET="${STASH_TARGET%\'}"; STASH_TARGET="${STASH_TARGET#\'}"
@@ -196,8 +222,9 @@ EOF
     # Same branch, empty stack, or no -C: the entry is the caller's own to
     # restore. Exit here rather than falling through to the path-based rule
     # below, which treats every `stash` as destructive-in-the-target and would
-    # block restoring your own stash in your own worktree.
-    exit 0
+    # block restoring your own stash in your own worktree. Only when nothing else
+    # on the line is destructive (#431); otherwise the path rule judges the line.
+    destructive_besides "($STASH_READONLY_RE|$STASH_RESTORE_RE)" || exit 0
 fi
 
 # Extract the -C target. Only the first is considered: git applies them
