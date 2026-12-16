@@ -58,8 +58,10 @@ path, on `issue-$ARGUMENTS-<slug>`:
   is reused;
 - in the toolkit repo the tree is the sibling worktree `../<repo>-$ARGUMENTS`, so
   the live checkout stays on `main`;
-- uncommitted changes in the tree: do not switch or create, stop and tell the
-  user. A tracking branch carries only the decomposition, never unrelated work.
+- uncommitted changes in the tree when Step 2 would switch or create a branch:
+  do not switch or create, stop and tell the user. A tracking branch carries
+  only the decomposition, never unrelated work. A tree already on
+  `issue-$ARGUMENTS-*` (a resumed run) keeps its changes and continues.
 
 Your working directory resets between Bash calls, so every git command below
 carries the tree: `git -C <worktree> ...` and
@@ -85,7 +87,9 @@ If that returns nothing, pick one of these:
 **A) Commit real work that belongs to the decomposition (preferred).**
 Decomposing an issue usually comes with an actual change — a scope revision, an
 updated ADR, a doc that records why the breakdown looks like it does. If such a
-change exists, commit it on the tracking branch and the PR has a diff for free:
+change exists, commit it on the tracking branch and the PR has a diff for free.
+Make that change in `<worktree>`, after Step 3: in the toolkit repo an edit in
+the live checkout never reaches the sibling worktree.
 ```bash
 git -C <worktree> add [changed-files]
 ~/.claude/bin/git-commit.sh --repo <worktree> --file /tmp/<project>-commit-msg-$ARGUMENTS.txt
@@ -100,7 +104,8 @@ dead code to clean up later:
 ```
 
 Always through `git-commit.sh`, never git's own commit command: it keeps the
-protected-branch guard and the commit trailer for this commit too.
+protected-branch guard for this commit too, and it is the commit route the
+permission rules allow.
 
 Do **not** create a throwaway file just to produce a diff — it violates the
 "delete old code" rule the moment it is committed, and someone has to remember to
@@ -171,7 +176,7 @@ The `Co-Authored-By` trailer belongs in commits, not in the PR body.
 Write that body to `/tmp/<project>-pr-body-$ARGUMENTS.md` with the Write tool,
 then push the branch and open the PR as a draft:
 ```bash
-git -C <worktree> push -u origin issue-$ARGUMENTS-<slug>
+git -C <worktree> push -u origin HEAD
 env -C <worktree> gh pr create --draft --base [base-branch] \
   --title "[feature name] (#$ARGUMENTS)" \
   --body-file /tmp/<project>-pr-body-$ARGUMENTS.md
@@ -249,6 +254,12 @@ mutation {
 ```
 
 **Include ALL created sub-issues** in that one call. This enables GitHub's native sub-issue tracking in the UI.
+
+GraphQL applies every alias that succeeds, even when another one fails, and
+`gh api` then exits non-zero for the whole call. On a non-zero exit, read the
+`errors` in the output: each names the alias that failed. Rerun only those
+aliases, never the whole mutation (the linked ones would now fail as already
+linked). Step 5c shows which sub-issues ended up linked.
 
 ### Step 5c: Verify Created Sub-Issues
 

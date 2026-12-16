@@ -501,12 +501,14 @@ check "no em-dash" no "$([[ $OUT == *—* ]] && echo yes || echo no)"
 # --- --allow-empty (#258) ---------------------------------------------------
 #
 # /decompose opens a tracking PR before any work exists, so its branch needs an
-# empty commit. These repos have nothing staged: newrepo's staged change is
-# unstaged again, so a commit only succeeds when --allow-empty reaches git.
+# empty commit. These repos have a clean tree: newrepo's staged change is
+# unstaged and removed again, so a commit only succeeds when --allow-empty
+# reaches git.
 cleanrepo() { # name branch
     local d
     d=$(newrepo "$1" "$2")
     git -C "$d" reset -q
+    rm -f "$d/g"
     echo "$d"
 }
 
