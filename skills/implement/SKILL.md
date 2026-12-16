@@ -253,7 +253,7 @@ Before spawning, collect:
 
 ### Step 2: Spawn verification sub-agent
 
-Use the Task tool with `subagent_type: "general-purpose"`, `model: "<verify_model>"` (Phase 3, above) and the prompt below. Wait for completion (do NOT use `run_in_background: true` — Phase 4 depends on the result).
+Use the Task tool with `subagent_type: "general-purpose"`, `model: "<verify_model>"` (Phase 3, above) and the prompt below. Wait for completion (do NOT use `run_in_background: true`: Phase 4 depends on the result).
 
 ```
 ## Task: Final verification for issue #$ARGUMENTS
