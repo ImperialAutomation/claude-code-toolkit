@@ -34,12 +34,12 @@ echo "== 0. ripgrep missing: exit 2, no verdict =="
 BASH_BIN=$(command -v bash)
 mkdir -p "$T/nobin" "$T/norg"
 printf 'def add(a, b):\n    return a + b\n' > "$T/norg/util.py"
-OUT=$(env PATH="$T/nobin" "$BASH_BIN" "$SCRIPT" "$T/norg" 2>&1)
-RC=$(env PATH="$T/nobin" "$BASH_BIN" "$SCRIPT" "$T/norg" >/dev/null 2>&1; echo $?)
-ERR=$(env PATH="$T/nobin" "$BASH_BIN" "$SCRIPT" "$T/norg" 2>&1 >/dev/null)
+# One run; stderr goes to a file so all three checks judge the same invocation.
+OUT=$(env PATH="$T/nobin" "$BASH_BIN" "$SCRIPT" "$T/norg" 2>"$T/norg.err"); RC=$?
+ERR=$(<"$T/norg.err")
 check "missing rg exits 2" "2" "$RC"
 check "message names ripgrep" "yes" "$(contains "$ERR" "ripgrep")"
-check "no Result: line" "no" "$(contains "$OUT" "Result:")"
+check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
 
 # The scanner shells out to ripgrep. Without it every scan comes back empty,
 # so the "finds the planted key" checks would fail for the wrong reason.
