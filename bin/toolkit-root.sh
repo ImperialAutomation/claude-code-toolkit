@@ -20,35 +20,42 @@
 #
 # Exit codes:
 #   0  root printed
-#   1  ~/.claude/skills does not exist or is a dangling symlink; nothing on
-#      stdout, the reason on stderr
+#   1  ~/.claude/skills does not exist, is a dangling symlink or a symlink
+#      loop; nothing on stdout, the reason on stderr
 #   2  usage error
 
 set -uo pipefail
 
+readonly EXIT_UNRESOLVED=1
+readonly EXIT_USAGE=2
+
 SKILLS_LINK="$HOME/.claude/skills"
 
-case "${1:-}" in
-    -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
-esac
+# Options are checked only as the sole argument, so the outcome does not depend
+# on argument order: any other argument list is a usage error.
+if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+    exit 0
+fi
 
 if [[ $# -ne 0 ]]; then
     echo "usage: $(basename "$0")" >&2
-    exit 2
+    exit "$EXIT_USAGE"
 fi
 
 if [[ -L "$SKILLS_LINK" && ! -e "$SKILLS_LINK" ]]; then
-    echo "toolkit root unknown: $SKILLS_LINK is a dangling symlink to $(readlink "$SKILLS_LINK") (checkout moved? remove the link, then run install.sh)" >&2
-    exit 1
+    # -e follows the link: false for a missing target and for a symlink loop.
+    echo "toolkit root unknown: $SKILLS_LINK is a dangling symlink or a symlink loop, pointing to $(readlink "$SKILLS_LINK") (checkout moved? remove the link, then run install.sh)" >&2
+    exit "$EXIT_UNRESOLVED"
 fi
 
 if [[ ! -e "$SKILLS_LINK" ]]; then
     echo "toolkit root unknown: $SKILLS_LINK does not exist (run install.sh)" >&2
-    exit 1
+    exit "$EXIT_UNRESOLVED"
 fi
 
 skills=$(readlink -f "$SKILLS_LINK") || {
     echo "toolkit root unknown: $SKILLS_LINK does not resolve" >&2
-    exit 1
+    exit "$EXIT_UNRESOLVED"
 }
 dirname "$skills"

@@ -234,6 +234,9 @@ OUT=$(env -u QUEUE_ESCALATION_LIST bash "$QB" gate 3 2>/dev/null); RC=$?
 check "skills missing: exit 1" "1" "$RC"
 check "skills missing: names the path under ~/.claude" \
     "stop: escalation list unreadable at $HOME/.claude/docs/escalation-list.md" "$OUT"
+ERR=$(env -u QUEUE_ESCALATION_LIST bash "$QB" gate 3 2>&1 >/dev/null)
+check "skills missing: toolkit-root.sh's reason reaches stderr" "yes" \
+    "$(contains "$ERR" "toolkit root unknown: $HOME/.claude/skills does not exist")"
 
 echo "== 5. idle counter =="
 reset

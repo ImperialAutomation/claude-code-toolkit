@@ -36,6 +36,10 @@ echo "== usage error =="
 run extra
 check "an argument: exit 2" "2" "$RC"
 check "an argument: nothing on stdout" "" "$OUT"
+run --help extra
+check "--help with an argument after it: exit 2" "2" "$RC"
+run extra --help
+check "--help with an argument before it: exit 2" "2" "$RC"
 
 echo "== symlinked skills =="
 TK="$T/toolkit"
@@ -74,7 +78,18 @@ run
 check "dangling: exit 1" "1" "$RC"
 check "dangling: nothing on stdout" "" "$OUT"
 check "dangling: names the dangling link on stderr" "yes" \
-    "$([[ "$ERR" == *"dangling symlink to $T/nowhere/skills"* ]] && echo yes || echo no)"
+    "$([[ "$ERR" == *"dangling symlink or a symlink loop, pointing to $T/nowhere/skills"* ]] && echo yes || echo no)"
+rm "$HOME/.claude/skills"
+
+echo "== symlink loop =="
+ln -s "$T/loop-b" "$T/loop-a"
+ln -s "$T/loop-a" "$T/loop-b"
+ln -s "$T/loop-a" "$HOME/.claude/skills"
+run
+check "loop: exit 1" "1" "$RC"
+check "loop: nothing on stdout" "" "$OUT"
+check "loop: names a possible loop on stderr" "yes" \
+    "$([[ "$ERR" == *"symlink loop"* ]] && echo yes || echo no)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

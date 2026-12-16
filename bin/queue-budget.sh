@@ -118,14 +118,15 @@ session_ok() {
 # escalation_list: the path the gate checks. Without the override it is
 # <toolkit-root>/docs/escalation-list.md, the root from toolkit-root.sh (the
 # resolution the skills use); when that fails, the parent of the unresolved
-# ~/.claude/skills is used, so the stop line still names a path.
+# ~/.claude/skills is used, so the stop line still names a path, and the
+# reason toolkit-root.sh gives stays on stderr.
 escalation_list() {
     if [[ -n "${QUEUE_ESCALATION_LIST:-}" ]]; then
         echo "$QUEUE_ESCALATION_LIST"
         return
     fi
     local root
-    root=$("$TOOLKIT_ROOT" 2>/dev/null) || root=$(dirname "$SKILLS_LINK")
+    root=$("$TOOLKIT_ROOT") || root=$(dirname "$SKILLS_LINK")
     echo "$root/$ESCALATION_LIST_REL"
 }
 
