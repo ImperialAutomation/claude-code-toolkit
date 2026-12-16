@@ -3074,6 +3074,21 @@ check(
     == {hook.GH_TEXT_BODY},
 )
 check(
+    "gh-text: gh issue reopen --comment $(...) is a close-comment (split) substitution",
+    hook.gh_text_substitution_kinds('gh issue reopen 1 --comment "$(cat f)"')
+    == {hook.GH_TEXT_CLOSE_COMMENT},
+)
+check(
+    "gh-text: gh pr merge --subject $(...) is a title substitution",
+    hook.gh_text_substitution_kinds('gh pr merge 1 --subject "$(cat f)"')
+    == {hook.GH_TEXT_TITLE},
+)
+check(
+    "gh-text: grouped short flags -dt $(...) is a title substitution",
+    hook.gh_text_substitution_kinds('gh pr create -dt "$(cat t)" --body-file f')
+    == {hook.GH_TEXT_TITLE},
+)
+check(
     "gh-text: seen as the second segment of a chain",
     hook.gh_text_substitution_kinds('git status && gh issue comment 1 --body "$(cat f)"')
     == {hook.GH_TEXT_BODY},
@@ -3095,6 +3110,14 @@ for unchanged in (
     'gh pr view -c "$(git branch --show-current)"',
     'gh issue view -c "$(cat n)"',
     'gh pr review -c "$(cat n)"',
+    "gh pr list --json title -t '{{range .}}{{printf `%s` .title}}{{end}}'",
+    "gh issue list --json title -t '`x`'",
+    "gh pr view 1 --json title -t '`x`'",
+    "gh pr status --json title -t '`x`'",
+    "gh pr checks 1 --json name -t '`x`'",
+    'gh pr status -c "$(cat n)"',
+    "gh issue comment 1 --body '$'",
+    "gh pr merge 1 --subject 'fix: x'",
 ):
     check(
         f"gh-text: not a gh text substitution: {unchanged}",
@@ -3121,6 +3144,15 @@ check(
     and "gh issue comment N --body-file" in reason
     and "gh issue close N" in reason
     and "--reason completed" not in reason,
+)
+
+approved, reason, _ = run_hook('gh issue reopen 1 --comment "$(cat f)"')
+check(
+    "gh-text: reopen hint splits into a comment and a reopen",
+    not approved
+    and reason is not None
+    and "gh issue comment N --body-file" in reason
+    and "gh issue reopen N" in reason,
 )
 
 approved, reason, _ = run_hook("gh issue comment 1 --body 'see `x`'")

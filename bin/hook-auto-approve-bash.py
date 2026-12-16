@@ -1501,20 +1501,32 @@ GH_TEXT_TITLE = "title"
 GH_TEXT_CLOSE_COMMENT = "close-comment"
 
 GH_TEXT_COMMAND_GROUPS = frozenset({"issue", "pr"})
-GH_CLOSE_SUBCOMMAND = "close"
+# Subcommands whose --comment has no file form (no --comment-file, no
+# --body-file): the route is a separate `gh ... comment --body-file` first.
+GH_SPLIT_COMMENT_SUBCOMMANDS = frozenset({"close", "reopen"})
 GH_BODY_FLAGS = frozenset({"--body", "-b"})
 GH_COMMENT_FLAGS = frozenset({"--comment", "-c"})
 GH_TITLE_FLAGS = frozenset({"--title", "-t"})
+# Long spellings of a title flag on one subcommand only (`gh pr merge -t` is
+# --subject).
+GH_EXTRA_TITLE_FLAGS = {
+    "merge": frozenset({"--subject"}),
+}
 # Group-level flag of `gh issue|pr` that takes a value and may stand before
 # the subcommand (`gh pr -R o/r close 1`).
 GH_REPO_FLAGS = frozenset({"--repo", "-R"})
 # Subcommands where a text flag's spelling means something else: a branch or
-# base (`gh pr checkout -b`, `gh issue develop -b`) or a boolean (`gh issue|pr
-# view -c` is --comments, `gh pr review -c/--comment` picks the review type).
+# base (`gh pr checkout -b`, `gh issue develop -b`), a boolean (`gh issue|pr
+# view -c` is --comments, `gh pr status -c` is --conflict-status, `gh pr review
+# -c/--comment` picks the review type) or a Go template (`-t` is --template on
+# list, view, status and checks).
 GH_NON_TEXT_FLAGS = {
     "checkout": frozenset({"-b"}),
     "develop": frozenset({"-b"}),
-    "view": frozenset({"-c"}),
+    "view": frozenset({"-c", "-t"}),
+    "list": frozenset({"-t"}),
+    "status": frozenset({"-c", "-t"}),
+    "checks": frozenset({"-t"}),
     "review": frozenset({"-c", "--comment"}),
 }
 # ~/.claude/bin/gh-save.sh <outfile> <gh-args...> runs `gh <gh-args...>`.
@@ -1524,8 +1536,9 @@ GH_SAVE_GH_ARGS_START = 2
 
 def _gh_flag_values(args):
     """Yield (flag, value) for every `--flag value`, `-f value`,
-    `--flag=value`, `-fvalue` and `-f=value` in `args`. A flag without a
-    following value yields nothing."""
+    `--flag=value`, `-fvalue` and `-f=value` in `args`. A group of short
+    flags (`-dt value`, booleans then a value flag) also yields its last flag
+    with the next token. A flag without a following value yields nothing."""
     for index, token in enumerate(args):
         if token.startswith("--"):
             if "=" in token:
@@ -1536,6 +1549,8 @@ def _gh_flag_values(args):
         elif token.startswith("-") and len(token) > 2:
             value = token[2:]
             yield token[:2], value[1:] if value.startswith("=") else value
+            if token[1:].isalpha() and index + 1 < len(args):
+                yield "-" + token[-1], args[index + 1]
         elif token.startswith("-") and index + 1 < len(args):
             yield token, args[index + 1]
 
@@ -1582,17 +1597,20 @@ def _gh_segment_substitution_kinds(command):
         return set()
 
     subcommand = _gh_subcommand(command[2:])
-    is_close = subcommand == GH_CLOSE_SUBCOMMAND
+    splits_comment = subcommand in GH_SPLIT_COMMENT_SUBCOMMANDS
     non_text_flags = GH_NON_TEXT_FLAGS.get(subcommand, frozenset())
+    title_flags = GH_TITLE_FLAGS | GH_EXTRA_TITLE_FLAGS.get(subcommand, frozenset())
     kinds = set()
     for flag, value in _gh_flag_values(command[2:]):
-        if flag in non_text_flags or not has_command_substitution([value]):
+        # Not has_command_substitution: its bare-"$" clause is for segment
+        # tokenization, and a flag value of a literal `$` runs nothing.
+        if flag in non_text_flags or not ("$(" in value or "`" in value):
             continue
-        if flag in GH_COMMENT_FLAGS and is_close:
+        if flag in GH_COMMENT_FLAGS and splits_comment:
             kinds.add(GH_TEXT_CLOSE_COMMENT)
         elif flag in GH_BODY_FLAGS or flag in GH_COMMENT_FLAGS:
             kinds.add(GH_TEXT_BODY)
-        elif flag in GH_TITLE_FLAGS:
+        elif flag in title_flags:
             kinds.add(GH_TEXT_TITLE)
     return kinds
 
@@ -1621,11 +1639,12 @@ def gh_text_substitution_kinds(command):
 
 GH_TEXT_HINTS = {
     GH_TEXT_CLOSE_COMMENT: (
-        "Closing with a comment: there is no --comment-file, so split it. Write "
-        "the text with the Write tool to /tmp/<project>-<purpose>-<nr>.md, then "
-        "`gh issue comment N --body-file <file>` followed by "
-        "`gh issue close N` with the --reason you meant (for a PR: `gh pr "
-        "comment N --body-file <file>`, then `gh pr close N`)."
+        "Closing or reopening with a comment: there is no --comment-file, so "
+        "split it. Write the text with the Write tool to "
+        "/tmp/<project>-<purpose>-<nr>.md, then `gh issue comment N "
+        "--body-file <file>` followed by `gh issue close N` with the --reason "
+        "you meant, or `gh issue reopen N` (for a PR: `gh pr comment N "
+        "--body-file <file>`, then `gh pr close N` or `gh pr reopen N`)."
     ),
     GH_TEXT_BODY: (
         "Write the text with the Write tool to /tmp/<project>-<purpose>-<nr>.md "
