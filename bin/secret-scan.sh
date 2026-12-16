@@ -102,7 +102,11 @@ RG_ARGS=(
 )
 
 RG_NO_MATCH=1
-RG_ERR="$(mktemp)"
+# A failing mktemp under set -e would exit 1, the "secrets found" code.
+if ! RG_ERR="$(mktemp)"; then
+  echo "Error: cannot create a temporary file for ripgrep's stderr; cannot scan." >&2
+  exit "$EXIT_CANNOT_SCAN"
+fi
 trap 'rm -f "$RG_ERR"' EXIT
 
 scan_pattern() {

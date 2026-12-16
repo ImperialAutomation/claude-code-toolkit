@@ -95,10 +95,14 @@ check "no scan ran" "no" "$(contains "$OUT" "Result:")"
 # A stub rg first on PATH models an rg that is installed but cannot scan
 # (broken shim, wrong binary, unreadable subdirectory). The rest of PATH stays,
 # so grep, wc and git still resolve.
+# The stub's output lines live in side files, so no argument is interpolated
+# into the stub's source.
 make_rg_stub() { # dir exit-code stdout-line stderr-line
     mkdir -p "$1"
-    printf '#!/bin/sh\n[ -n "%s" ] && echo "%s"\n[ -n "%s" ] && echo "%s" >&2\nexit %s\n' \
-        "$3" "$3" "$4" "$4" "$2" > "$1/rg"
+    [[ -n "$3" ]] && printf '%s\n' "$3" > "$1/stdout"
+    [[ -n "$4" ]] && printf '%s\n' "$4" > "$1/stderr"
+    printf '#!/bin/sh\nd=$(dirname "$0")\n[ -f "$d/stdout" ] && cat "$d/stdout"\n[ -f "$d/stderr" ] && cat "$d/stderr" >&2\nexit %d\n' \
+        "$2" > "$1/rg"
     chmod +x "$1/rg"
 }
 
@@ -123,6 +127,30 @@ make_rg_stub "$T/rg1" 1 "" ""
 OUT=$(PATH="$T/rg1:$PATH" bash "$SCRIPT" "$T/clean" 2>&1); RC=$?
 check "no-match rg exits 0" "0" "$RC"
 check "no-match rg reports CLEAN" "yes" "$(contains "$OUT" "Result: CLEAN")"
+
+echo "== 9. real rg on an unreadable subdirectory: exit 2, no verdict =="
+# root reads a mode-000 directory anyway, so the case only means something
+# for an ordinary user.
+if [[ $(id -u) -eq 0 ]]; then
+    echo "  SKIP: running as root"
+else
+    mkdir -p "$T/locked/sub"
+    printf 'x = 1\n' > "$T/locked/sub/a.py"
+    chmod 000 "$T/locked/sub"
+    OUT=$(bash "$SCRIPT" "$T/locked" 2>"$T/locked.err"); RC=$?
+    ERR=$(<"$T/locked.err")
+    chmod 755 "$T/locked/sub"
+    check "unreadable subdir exits 2" "2" "$RC"
+    check "rg's permission error is passed through" "yes" "$(contains "$ERR" "Permission denied")"
+    check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
+fi
+
+echo "== 10. mktemp fails: exit 2, not the findings code 1 =="
+OUT=$(TMPDIR="$T/no-such-tmpdir" bash "$SCRIPT" "$T/clean" 2>"$T/mktemp.err"); RC=$?
+ERR=$(<"$T/mktemp.err")
+check "failing mktemp exits 2" "2" "$RC"
+check "message says cannot scan" "yes" "$(contains "$ERR" "cannot scan")"
+check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
 
 echo
 echo "PASS: $PASS  FAIL: $FAIL"
