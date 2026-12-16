@@ -127,6 +127,30 @@ check 2 "global options before reset --hard" \
 # Allowed: read-only stash verbs.
 check 0 "stash list is read-only"               "git -C $BASE/wt stash list"
 check 0 "stash show is read-only"               "git -C $BASE/wt stash show"
+check 0 "stash show by explicit ref"            "git -C $BASE/wt stash show stash@{0}"
+check 0 "stash list piped to a reader"          "git -C $BASE/wt stash list | head"
+
+# --- A stash exemption releases only itself (#431) -------------------------
+#
+# The read-only and restore exemptions used to end the hook for the WHOLE line,
+# so a destructive command chained beside them passed. Each of these was allowed
+# by the hook before #431. The stack is still empty here.
+check 2 "checkout <ref> -- in sibling, then stash list" \
+  "git -C $BASE/wt checkout HEAD -- f.txt; git stash list"
+check 2 "reset --hard in sibling, then stash list" \
+  "git -C $BASE/wt reset --hard; git stash list"
+check 2 "reset --hard in sibling, then stash show" \
+  "git -C $BASE/wt reset --hard && git -C $BASE/wt stash show"
+check 2 "checkout <ref> -- in sibling, then pop (empty stack)" \
+  "git -C $BASE/wt checkout HEAD -- f.txt && git -C $BASE/wt stash pop"
+check 2 "clean in sibling, then apply (empty stack)" \
+  "git -C $BASE/wt clean -fd && git -C $BASE/wt stash apply"
+check 2 "restore in sibling, then drop (empty stack)" \
+  "git -C $BASE/wt restore f.txt; git -C $BASE/wt stash drop"
+check 2 "stash push whose message reads 'stash show'" \
+  "git -C $BASE/wt stash push -m \"stash show\""
+check 2 "bare stash in sibling, then pop" \
+  "git -C $BASE/wt stash; git -C $BASE/wt stash pop"
 
 # --- Restoring a stash raised elsewhere -------------------------------------
 #
@@ -156,6 +180,18 @@ check 2 "pop by explicit ref"                    "git -C $BASE/main stash pop st
 # entry is the caller's own and restoring it is ordinary work.
 check 0 "pop from the branch it was raised on"   "git -C $BASE/wt stash pop"
 check 0 "apply from the branch it was raised on" "git -C $BASE/wt stash apply"
+check 0 "pop by explicit ref from its own branch" "git -C $BASE/wt stash pop stash@{0}"
+check 0 "list, then pop from its own branch"     "git -C $BASE/wt stash list; git -C $BASE/wt stash pop"
+
+# Still blocked with a same-branch entry on the stack (#431): the restore
+# exemption no longer releases a destructive command chained beside it, and a
+# `stash list` on the line no longer skips the origin check of a pop.
+check 2 "checkout <ref> -- in sibling, then same-branch pop" \
+  "git -C $BASE/wt checkout HEAD -- f.txt && git -C $BASE/wt stash pop"
+check 2 "reset --hard in sibling, then same-branch apply by ref" \
+  "git -C $BASE/wt reset --hard; git -C $BASE/wt stash apply stash@{0}"
+check 2 "stash list, then pop of an entry raised elsewhere" \
+  "git -C $BASE/main stash list; git -C $BASE/main stash pop"
 
 # Inspecting the shared stack stays free from anywhere — that is how you find out
 # whose entry it is before touching it.
