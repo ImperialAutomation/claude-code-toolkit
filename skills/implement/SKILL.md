@@ -290,6 +290,49 @@ survive either. Every command must carry the path:
 A verification run against the wrong tree reports green for code that is not the
 code under review — silently, because both trees are valid checkouts.
 
+## Running environment: not yours to change
+
+The worktree is yours; the running environment is not. The containers, databases
+and services of the user's local stack, and the test runs of other sessions, are
+shared state: a change to them breaks work outside this branch, and nobody sees it
+until it does.
+
+- No command with side effects on the running environment: no `docker exec`
+  that writes, no `docker compose up/down/restart`, container restarts,
+  migrations, DB writes or seeding, and no script that reconciles into a
+  container. You never run such a command directly; inside a test it may only
+  reach a stub (next bullet).
+- Allowed against the running environment: read-only commands (`docker ps`,
+  `docker logs`, a GET request, a probe such as
+  `docker exec <api> alembic current`) and the project's documented test entry
+  point, also when it runs through `docker compose exec`, as long as it uses a
+  test database of your own where the project supports one (see below). A stack you started
+  yourself (Step F's isolated stack) is yours: you may restart, migrate and
+  seed it.
+- A test that runs a real script must put a failing `docker` stub first in
+  `PATH`, and assert it was not called. Stub `docker-compose`, `podman` and the
+  DB clients the script calls the same way. A script that calls one of them by
+  absolute path (`/usr/bin/docker`) bypasses `PATH`: override that path through
+  the script's own variable, or do not run the script. When calling docker is
+  what the script under test does, a stub that records and answers its calls
+  replaces the failing one, and the test asserts those calls; either way no
+  call reaches the real binary. The test creates the stub itself, in a temp
+  directory, and makes it executable (`chmod +x`): a stub that is not
+  executable is skipped by the `PATH` lookup, the real binary runs, and "not
+  called" passes vacuously.
+- Run tests against a test database of your own (per worktree or per issue) when
+  the project supports one, never against a shared one. A project without one:
+  run the targeted tests on its documented test database, and report contention
+  there as below.
+- Never stop or remove a container you did not start yourself. Report contention
+  (deadlocks, a busy test database) under `KNOWN_ISSUES` instead.
+- A broken state you caused or found and cannot repair with your permissions:
+  stop, and report it under `KNOWN_ISSUES` with the exact repair command,
+  addressed to the user (in either response format), each one prefixed
+  `repair (user):` so it is never mistaken for a review finding. Never ask the
+  orchestrator to run a command you were denied: that routes around the
+  permission check.
+
 Project policies — read these BEFORE verifying:
 - <worktree>/CLAUDE.md (project root)
 - <worktree>/frontend/CLAUDE.md (if frontend changes)
@@ -375,14 +418,55 @@ If findings with severity > INFO:
 
 ### Step F: API smoke test (skip if has_backend_endpoints = false)
 First establish the project's own names — read `<worktree>/CLAUDE.md` and the
-compose file for the API container, the restart command and the login helper.
-Never guess a container name or script path; if the project defines none, skip
-this step and report SKIP with the reason.
-1. Restart the API container, then wait for it to come back up: `~/.claude/bin/wait-for-healthy.sh <api_container>`
-2. Seed test accounts if the project has a seed command
-3. Log in with the project's login helper and capture the token it writes
-4. Call each new/modified endpoint, verify 2xx + correct JSON structure
-5. On 500: check `docker logs <api_container> --tail 30`, fix root cause, re-run
+compose file for the API container, the login helper, the restart and migrate
+commands, and an isolated stack (a per-worktree compose project, a disposable
+container) if it has one. Never guess a container name, script path or command;
+if the project defines no API container, skip this step and report SKIP with the
+reason. A missing isolated stack is no reason to skip: use the running stack
+read-only. A missing login helper is no reason to guess one: call only the
+endpoints that need no login, and list the others as not smoke-tested.
+
+Which stack: the isolated stack when the project defines one. You start it, so
+you may restart, migrate and seed it, and you stop it before you respond,
+also when you stop early or respond with FAILED. An isolated stack found running
+from an earlier verification run is yours only when its compose project
+name is the one the project derives for this worktree AND its
+`com.docker.compose.project.working_dir` label
+(`docker inspect --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' <container>`)
+equals `<worktree>`: then stop it and start it fresh. Any other match (a shared
+name, a fixed `COMPOSE_PROJECT_NAME`, another tree's working dir) is foreign:
+leave it running and report the clash under `KNOWN_ISSUES`. Otherwise the
+running stack, read-only (see "Running environment"): no restart, no migration,
+no seeding, no DB writes.
+
+`<api_container>` below is the API container of the stack you use: on the
+isolated stack the name its own compose project gives it
+(`docker compose -p <project> ps`), never the running stack's name from the
+compose file.
+1. Check that the stack serves this branch: `~/.claude/bin/wait-for-healthy.sh <api_container>`.
+   On the isolated stack, then apply the branch's migrations with the
+   project's migrate command.
+   On the running stack, also check that its container runs `<worktree>`'s source
+   and has no pending migration. When the stack does not serve the branch's code,
+   report `SMOKE_TEST: SKIP` with the reason, put the command the user could run
+   under `KNOWN_ISSUES`, and do not run it. That command makes the user's stack
+   serve `<worktree>` (start the project's isolated stack for it, or point the
+   container at `<worktree>`'s source); a plain restart of a stack that mounts
+   another tree does not. Never offer a migration of the user's dev database
+   without the warning that it puts that database on the branch's unmerged
+   schema until merge
+2. Seed test accounts only on an isolated stack, with the project's seed command
+3. Log in with the project's login helper and capture the token it writes. On
+   the running stack, a login that writes to the database (a refresh-token row,
+   `last_login`) is a DB write: skip it, and list the endpoints that need it as
+   not smoke-tested in the SMOKE_TEST line
+4. Call each new/modified endpoint, verify 2xx + correct JSON structure. On the
+   running stack call only endpoints without side effects; list the others as
+   not smoke-tested in the SMOKE_TEST line. When not one new/modified endpoint
+   was called, the result is `SMOKE_TEST: SKIP` with the reason, never PASS
+5. On 500: check `docker logs <api_container> --tail 30` and fix the root cause in
+   `<worktree>`. Re-run on the isolated stack; on the running stack, when the fix
+   needs a restart to load, report SKIP as in step 1
 
 ## Execute — do not describe or delegate
 
@@ -400,27 +484,45 @@ INTEGRATION: PASS/FAIL/SKIP — <what was verified or reason for skip>
 AC_VERIFIED: <verified count>/<total count> or SKIP — <one-line summary>
 REVIEW: PASS/WARN/FAIL — <iterations used, findings remaining>
 SMOKE_TEST: PASS/FAIL/SKIP — <endpoints tested or reason for skip>
-KNOWN_ISSUES: <list of remaining review findings, or "none">
+KNOWN_ISSUES: <remaining review findings, and repair commands for the user each prefixed "repair (user):", or "none">
 AC_UNVERIFIED: <list of UNVERIFIED criteria needing manual review, or "none">
 
 FAILED:
 ERROR: <description of what blocked verification>
 STEP: <which step failed>
 LAST_OUTPUT: <relevant error output>
+KNOWN_ISSUES: <repair commands for the user, each prefixed "repair (user):", or "none">
 ```
 
 ### Step 3: Handle sub-agent result
+
+Whatever the result, a repair, restart or migration command in the report
+(under `KNOWN_ISSUES` or anywhere else) goes to the user, never into a tool call
+of yours: add it to the stored `KNOWN_ISSUES`, so it lands in the PR body's
+`## Known Issues`. The sub-agent may have
+been denied exactly that command, and running it for it routes around the
+permission check. "Fix" below means a fix in `<worktree>`, never a repair of the
+running environment.
 
 **On VERIFICATION_COMPLETE:**
 - If any of TESTS/COLLECTION/VALIDATION/INTEGRATION/REVIEW/SMOKE_TEST is FAIL → fix the issue at root cause, then re-run Step 2 (spawn a fresh verification sub-agent — do NOT proceed to Phase 4 with failures)
 - A COLLECTION failure is never a "known issue" to carry into the PR body: an
   unloadable test tree means no test in the project runs, so there is no green
   evidence for anything else in this report
-- If all are PASS/WARN/SKIP → store `KNOWN_ISSUES` and `AC_UNVERIFIED` for inclusion in the PR body, proceed to Phase 4
+- If all are PASS/WARN/SKIP → store `KNOWN_ISSUES` (as under "On FAILED" below) and `AC_UNVERIFIED` for inclusion in the PR body, proceed to Phase 4
 
 **On FAILED:**
 - Investigate the error in the orchestrator (the sub-agent couldn't complete verification)
-- Fix and re-spawn
+- Store its `KNOWN_ISSUES` for the PR body. Repair commands for the user (the
+  items prefixed `repair (user):`) add up across runs: a later run never drops
+  one, so a repair command of a FAILED run still reaches the PR body. Every
+  other item is a remaining review finding and comes from the latest run only,
+  so a finding a later run fixed leaves the list
+- When the blocker is in `<worktree>`: fix it there and re-spawn
+- When only a `repair (user):` command clears the blocker (the running
+  environment is broken, not the branch): do not re-spawn, since the next run
+  fails the same way. Stop and report the error and the stored repair commands
+  to the user; re-spawn once the user reports the environment repaired
 
 ### Step 4: Verify claims with evidence
 
