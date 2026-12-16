@@ -3043,6 +3043,37 @@ check(
     ) == {hook.GH_TEXT_BODY},
 )
 check(
+    "gh-text: close behind the group-level -R flag is a close-comment",
+    hook.gh_text_substitution_kinds('gh pr -R o/r close 1 -c "$(cat f)"')
+    == {hook.GH_TEXT_CLOSE_COMMENT},
+)
+check(
+    "gh-text: close behind --repo=o/r is a close-comment",
+    hook.gh_text_substitution_kinds('gh issue --repo=o/r close 1 --comment "$(cat f)"')
+    == {hook.GH_TEXT_CLOSE_COMMENT},
+)
+check(
+    "gh-text: seen inside gh-save.sh",
+    hook.gh_text_substitution_kinds(
+        "~/.claude/bin/gh-save.sh /tmp/x.json issue comment 1 --body \"a `b` c\""
+    ) == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: attached shorthand -b\"$(...)\" is a body substitution",
+    hook.gh_text_substitution_kinds('gh issue comment 1 -b"$(cat f)"')
+    == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: attached shorthand -t=$(...) is a title substitution",
+    hook.gh_text_substitution_kinds('gh pr create -t="$(cat t)" --body-file f')
+    == {hook.GH_TEXT_TITLE},
+)
+check(
+    "gh-text: gh pr review -b $(...) is still a body substitution",
+    hook.gh_text_substitution_kinds('gh pr review 1 -c -b "$(cat f)"')
+    == {hook.GH_TEXT_BODY},
+)
+check(
     "gh-text: seen as the second segment of a chain",
     hook.gh_text_substitution_kinds('git status && gh issue comment 1 --body "$(cat f)"')
     == {hook.GH_TEXT_BODY},
@@ -3059,6 +3090,11 @@ for unchanged in (
     'echo --body "$(cat f)"',
     "gh issue comment 1 --body",
     "gh issue comment 1 --body 'unterminated",
+    'gh pr checkout 12 -b "$(git branch --show-current)-review"',
+    'gh issue develop 5 -b "$(git rev-parse --abbrev-ref HEAD)"',
+    'gh pr view -c "$(git branch --show-current)"',
+    'gh issue view -c "$(cat n)"',
+    'gh pr review -c "$(cat n)"',
 ):
     check(
         f"gh-text: not a gh text substitution: {unchanged}",
@@ -3083,7 +3119,16 @@ check(
     not approved
     and reason is not None
     and "gh issue comment N --body-file" in reason
-    and "gh issue close N --reason completed" in reason,
+    and "gh issue close N" in reason
+    and "--reason completed" not in reason,
+)
+
+approved, reason, _ = run_hook("gh issue comment 1 --body 'see `x`'")
+check(
+    "gh-text: a single-quoted backtick is denied without claiming the shell runs it",
+    not approved
+    and reason is not None
+    and "Single-quoted or escaped" in reason,
 )
 
 approved, reason, _ = run_hook(GH_SUB_TITLE)
