@@ -20,7 +20,9 @@ if [[ ! -f "$SCRIPT" ]]; then
 fi
 
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+# Case 9 makes a directory mode 000; restore it first so an interrupted run
+# still removes the whole tree.
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 
 check() { # name expected actual
@@ -129,14 +131,15 @@ check "no-match rg exits 0" "0" "$RC"
 check "no-match rg reports CLEAN" "yes" "$(contains "$OUT" "Result: CLEAN")"
 
 echo "== 9. real rg on an unreadable subdirectory: exit 2, no verdict =="
-# root reads a mode-000 directory anyway, so the case only means something
-# for an ordinary user.
-if [[ $(id -u) -eq 0 ]]; then
-    echo "  SKIP: running as root"
+# root, or a user with CAP_DAC_READ_SEARCH/CAP_DAC_OVERRIDE, reads a mode-000
+# directory anyway, so the case is probed rather than decided from the uid.
+mkdir -p "$T/locked/sub"
+printf 'x = 1\n' > "$T/locked/sub/a.py"
+chmod 000 "$T/locked/sub"
+if ls "$T/locked/sub" >/dev/null 2>&1; then
+    echo "  SKIP: a mode-000 directory is still readable for this user"
+    chmod 755 "$T/locked/sub"
 else
-    mkdir -p "$T/locked/sub"
-    printf 'x = 1\n' > "$T/locked/sub/a.py"
-    chmod 000 "$T/locked/sub"
     OUT=$(bash "$SCRIPT" "$T/locked" 2>"$T/locked.err"); RC=$?
     ERR=$(<"$T/locked.err")
     chmod 755 "$T/locked/sub"

@@ -15,7 +15,11 @@ set -euo pipefail
 # Exit codes: 0 clean, 1 potential secrets found, 2 cannot scan (ripgrep
 # missing or failing, or a path does not exist). Exit 2 prints no Result: line.
 
+EXIT_CLEAN=0
+EXIT_FINDINGS=1
 EXIT_CANNOT_SCAN=2
+# ripgrep's own exit codes: 0 matches, 1 no match, anything higher an error.
+RG_NO_MATCH=1
 
 # Without ripgrep every pattern search comes back empty, which would report
 # CLEAN without scanning a file. Checked first, with builtins only.
@@ -101,8 +105,7 @@ RG_ARGS=(
   -g '!docs/api/*'
 )
 
-RG_NO_MATCH=1
-# A failing mktemp under set -e would exit 1, the "secrets found" code.
+# A failing mktemp under set -e would exit 1, EXIT_FINDINGS.
 if ! RG_ERR="$(mktemp)"; then
   echo "Error: cannot create a temporary file for ripgrep's stderr; cannot scan." >&2
   exit "$EXIT_CANNOT_SCAN"
@@ -239,11 +242,11 @@ echo ""
 echo "── Summary ──"
 if [[ $ISSUES -eq 0 ]]; then
   echo "Result: CLEAN — no hardcoded secrets detected"
-  exit 0
+  exit "$EXIT_CLEAN"
 else
   echo "Result: $ISSUES POTENTIAL SECRET(S) FOUND"
   echo ""
   echo "Review each finding — some may be false positives (test fixtures, examples)."
   echo "True positives should be moved to environment variables."
-  exit 1
+  exit "$EXIT_FINDINGS"
 fi
