@@ -212,7 +212,7 @@ Escalation during implement:
   `<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`
   (a bare `docs/` path resolves against the project, not the toolkit). Read
   it before the first decision; when it cannot be read, decide nothing, stop
-  and report FAILED with the path.
+  and report FAILED with `ERROR: escalation list unreadable at <path>`.
 - If a decision falls in one of those categories, or would
   change scope or an active `(HIL)` decision of the issue: do not decide it.
   Post one comment on #<N> with the question, the options and your
@@ -406,9 +406,11 @@ sub-agent ended without a report"), and the worktree path when there is one.
 adds `needs-human` too (#188, D5). The worktree and branch of a failed run stay
 in place: a retry reuses them, and a human may want to look.
 
-A `failed` release whose report names the unreadable escalation list (refine's
-`Stopped: escalation list unreadable at <path>`, or Step B's FAILED with that
-path) stops the loop after the release (#440, D2): the gate passed, but the
+A `failed` release whose ERROR is the unreadable escalation list (refine's
+`Stopped: escalation list unreadable at <path>`, or Step B's
+`ERROR: escalation list unreadable at <path>`; a path elsewhere in the report,
+such as LAST_ERROR_OUTPUT, does not count) stops the loop after the release
+(#440, D2): the gate passed, but the
 sub-agent still could not read the list, and every next issue would fail the
 same way.
 

@@ -26,7 +26,7 @@
 #                  `runner` row (the session's own tokens, #270) is not a
 #                  release and never counts;
 #                - the escalation list <toolkit-root>/docs/escalation-list.md
-#                  is not a readable file (#440). <toolkit-root> is the parent
+#                  is not a readable, non-empty file (#440). <toolkit-root> is the parent
 #                  of `readlink -f ~/.claude/skills`, the resolution the skills
 #                  use. The cause is machine-wide, so the loop stops before a
 #                  claim instead of failing every issue it would claim.
@@ -149,7 +149,7 @@ do_gate() {
     fi
     local list
     list=$(escalation_list)
-    if [[ ! -f "$list" || ! -r "$list" ]]; then
+    if [[ ! -f "$list" || ! -r "$list" || ! -s "$list" ]]; then
         echo "stop: escalation list unreadable at $list"
         return 1
     fi

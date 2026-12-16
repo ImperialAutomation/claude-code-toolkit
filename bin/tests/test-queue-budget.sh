@@ -200,6 +200,10 @@ check "missing list: no loop start written" "no" \
 mkdir -p "$T/list-dir"
 OUT=$(QUEUE_ESCALATION_LIST="$T/list-dir" bash "$QB" gate 3 2>/dev/null); RC=$?
 check "a directory is not a readable list: exit 1" "1" "$RC"
+: > "$T/empty-list.md"
+OUT=$(QUEUE_ESCALATION_LIST="$T/empty-list.md" bash "$QB" gate 3 2>/dev/null); RC=$?
+check "an empty list: exit 1" "1" "$RC"
+check "an empty list: names it" "stop: escalation list unreadable at $T/empty-list.md" "$OUT"
 reset
 run gate 3
 check "readable list: exit 0" "0" "$RC"
