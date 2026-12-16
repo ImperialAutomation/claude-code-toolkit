@@ -74,7 +74,6 @@
       "Bash(*/ruff *)",
       "Bash(uv *)",
       "Bash(*/uv *)",
-      "Bash(source *)",
 
       // ── Document conversion ───────────────────────────────────
       // MarkItDown CLI, installed by install.sh via uv tool. Reads the
@@ -90,7 +89,7 @@
       "Bash(~/.claude/bin/*)",
 
       // ── System ────────────────────────────────────────────────
-      "Bash(xdg-open *)",
+      // No source or xdg-open: both run code chosen by their argument.
       "Read(~/Pictures/Screenshots/**)",
       "Read(~/.claude/**)",
 

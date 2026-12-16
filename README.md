@@ -519,7 +519,7 @@ Copied to `~/.claude/settings.json` by install.sh. Pre-configures permissions so
 - **Git & GitHub** — git, gh (with destructive operations caught by hook)
 - **Docker** — docker commands
 - **Node.js** — npm, npx
-- **Python** — python, ruff, uv, source
+- **Python** — python, ruff, uv
 - **Toolkit** — helper scripts from `~/.claude/bin/`
 
 This is a copy (not symlink) because Claude Code writes to it when you approve permissions during a session.

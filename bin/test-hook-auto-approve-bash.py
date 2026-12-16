@@ -1720,6 +1720,39 @@ check(
 )
 
 
+# --- source, `.` and xdg-open run code chosen by their argument (#133) ---
+# `source <file>` executes any shell file in the current shell, and xdg-open
+# hands a file to its handler (a .desktop file carries its own Exec= line).
+# None of them may be approved, alone or as part of a chain, behind env -C or
+# behind an env prefix. No decision either: no deny, the normal prompt decides.
+for command in (
+    "source /tmp/evil.sh",
+    "xdg-open /tmp/x.desktop",
+    ". /tmp/evil.sh",
+    "source /tmp/evil.sh; git status",
+    "git status && xdg-open /tmp/x.desktop",
+    ". /tmp/evil.sh && git status",
+    f"env -C {PROJECT_DIR} source /tmp/evil.sh",
+    f"env -C {PROJECT_DIR} xdg-open /tmp/x.desktop",
+    "FOO=1 source /tmp/evil.sh",
+    "FOO=1 xdg-open /tmp/x.desktop",
+):
+    check(f"code-loading: `{command}` is not approved", not hook.is_command_safe(command))
+    check(f"code-loading: `{command}` gets no decision (prompt)", hook_decision(command) is None)
+
+# The command-running wrappers approve only what the bare command would get, so
+# with no settings rule for source/xdg-open they answer "deny" (with the hint to
+# run the bare command), never "allow".
+for command in (
+    "~/.claude/bin/cmd-save.sh /tmp/o source /tmp/evil.sh",
+    "~/.claude/bin/cmd-save.sh /tmp/o xdg-open /tmp/x.desktop",
+    "~/.claude/bin/repeat-cmd.sh 2 source /tmp/evil.sh",
+    "~/.claude/bin/repeat-cmd.sh 2 xdg-open /tmp/x.desktop",
+    f"env -C {PROJECT_DIR} ~/.claude/bin/cmd-save.sh /tmp/o source /tmp/evil.sh",
+):
+    check(f"code-loading: wrapper `{command}` is not approved", hook_decision(command) == "deny")
+
+
 # --- `env VAR=val... <cmd>`: judged exactly as `VAR=val... <cmd>` (issue #127) ---
 # The bare assignment form and both env -C orders were already approved; the
 # plain `env` spelling prompted because its first token stayed `env`. The env
