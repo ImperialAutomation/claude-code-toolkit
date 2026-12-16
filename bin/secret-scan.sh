@@ -20,6 +20,9 @@ EXIT_FINDINGS=1
 EXIT_CANNOT_SCAN=2
 # ripgrep's own exit codes: 0 matches, 1 no match, anything higher an error.
 RG_NO_MATCH=1
+# rg's stderr shown on a failure is capped: a tree with many unreadable
+# directories gives one "Permission denied" line each.
+RG_ERR_MAX_LINES=20
 
 # Without ripgrep every pattern search comes back empty, which would report
 # CLEAN without scanning a file. Checked first, with builtins only.
@@ -60,7 +63,9 @@ if [[ ${#SCAN_PATHS[@]} -eq 1 && ${#SCAN_DIRS[@]} -eq 1 ]]; then
   STRIP_PREFIX="${SCAN_DIRS[0]}/"
 fi
 
-# Created before the report header, so a "cannot scan" exit prints no report.
+# Created before the report header, so a failing mktemp prints no report. An rg
+# failure later on exits after the header and any earlier patterns' sections,
+# but always before the Summary and its Result: line.
 # A failing mktemp under set -e would exit 1, EXIT_FINDINGS.
 if ! RG_ERR="$(mktemp)"; then
   echo "Error: cannot create a temporary file for ripgrep's stderr; cannot scan." >&2
@@ -125,7 +130,12 @@ scan_pattern() {
   results="$(rg "${RG_ARGS[@]}" -e "$pattern" "${SCAN_PATHS[@]}" 2>"$RG_ERR")" || rc=$?
   if (( rc > RG_NO_MATCH )); then
     echo "Error: ripgrep (rg) failed with exit $rc on pattern \"$label\"; cannot scan." >&2
-    cat "$RG_ERR" >&2
+    head -n "$RG_ERR_MAX_LINES" "$RG_ERR" >&2
+    local err_lines
+    err_lines="$(wc -l < "$RG_ERR" | tr -d ' ')"
+    if (( err_lines > RG_ERR_MAX_LINES )); then
+      echo "... $((err_lines - RG_ERR_MAX_LINES)) more line(s) of ripgrep stderr omitted" >&2
+    fi
     exit "$EXIT_CANNOT_SCAN"
   fi
 

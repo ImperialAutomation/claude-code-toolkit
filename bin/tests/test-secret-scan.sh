@@ -122,6 +122,8 @@ make_rg_stub "$T/rgpart" 2 "$T/clean/util.py:1:x" "rg-stub: Permission denied"
 OUT=$(PATH="$T/rgpart:$PATH" bash "$SCRIPT" "$T/clean" 2>"$T/rgpart.err"); RC=$?
 ERR=$(<"$T/rgpart.err")
 check "partial rg failure exits 2" "2" "$RC"
+check "rg's stderr is passed through" "yes" "$(contains "$ERR" "rg-stub: Permission denied")"
+check "partial match not printed" "no" "$(contains "$OUT" "util.py:1:x")"
 check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
 
 echo "== 8. rg exits 1 (no match) for every pattern: CLEAN, exit 0 =="
@@ -153,7 +155,17 @@ OUT=$(TMPDIR="$T/no-such-tmpdir" bash "$SCRIPT" "$T/clean" 2>"$T/mktemp.err"); R
 ERR=$(<"$T/mktemp.err")
 check "failing mktemp exits 2" "2" "$RC"
 check "message says cannot scan" "yes" "$(contains "$ERR" "cannot scan")"
+check "message names the temporary file" "yes" "$(contains "$ERR" "temporary file")"
 check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
+
+echo "== 11. rg stderr longer than the cap: first lines shown, rest counted =="
+make_rg_stub "$T/rgmany" 2 "" "$(printf 'rg-stub: denied %d\n' $(seq 1 25))"
+OUT=$(PATH="$T/rgmany:$PATH" bash "$SCRIPT" "$T/clean" 2>"$T/rgmany.err"); RC=$?
+ERR=$(<"$T/rgmany.err")
+check "long rg stderr exits 2" "2" "$RC"
+check "first stderr line shown" "yes" "$(contains "$ERR" "rg-stub: denied 1")"
+check "line past the cap not shown" "no" "$(contains "$ERR" "rg-stub: denied 21")"
+check "omitted lines counted" "yes" "$(contains "$ERR" "5 more line(s)")"
 
 echo
 echo "PASS: $PASS  FAIL: $FAIL"
