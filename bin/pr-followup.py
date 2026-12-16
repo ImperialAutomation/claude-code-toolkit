@@ -39,11 +39,13 @@ file, idempotent, so a retried round or a re-review never files twice:
      is added at the end, or gets one line per new key:
        - #<issue>: <title> <!-- key=<key> -->
      A key that is already listed leaves the body as it is.
-  3. --thread: when the thread is still open, one reply
+  3. --thread: when the thread is still open, or is a review-app thread
+     the queue runner rejected and resolved (pr-review-threads.py list
+     --rejected, #444), one reply
      "followup: out of scope for this PR, tracked in #<issue>" with the
      `<!-- queue-runner -->` marker (pr-review-threads.py), then the thread
-     is resolved. A thread that already has that reply is only resolved; a
-     thread that is no longer open is left alone.
+     is resolved. A thread that already has that reply is only resolved; any
+     other resolved thread is left alone.
 
   Result on stdout:
     {"status": "created|exists", "issue": 123, "issue_url": "...",
@@ -255,7 +257,9 @@ def answer_thread(run, repo, pr, thread, issue):
     gql = graphql_runner(run)
     text = T.outcome_text(T.OUTCOME_FOLLOWUP, f"#{issue}")
     try:
-        open_threads = {t["id"]: t for t in T.list_open_threads(gql, repo, pr)}
+        # rejected=True: Phase 8 of /pre-merge also tags a finding with a resolved
+        # thread the runner rejected (#444, D2); that thread is answered too.
+        open_threads = {t["id"]: t for t in T.list_threads(gql, repo, pr, rejected=True)}
         if thread not in open_threads:
             return {"id": thread, "replied": False, "resolved": False, "reply_url": None}
         if any((c.get("body") or "").replace("\r\n", "\n") == T.marked(text)

@@ -35,6 +35,12 @@ What one run does:
      the finding is posted as one without a thread. The open threads are read
      only when a finding names one. A failed reply does not stop the replies
      to the other threads.
+     The threads are read with `list --rejected` (#444): a finding whose
+     thread is a resolved review-app thread the queue runner rejected gets
+     the same reply there, the thread unresolved first, so the next
+     round sees the disagreement; the body lists it as a rejected thread
+     that the reply after the review reopens (a failed reopen or reply is
+     exit 3, stage thread, naming the thread).
      A finding with "followup" (#379, out of the PR's scope) gets neither an
      inline comment nor a thread reply: the body lists it under "Out of
      scope: follow-up issues", and pr-followup.py files the issue and
@@ -319,12 +325,14 @@ def post(repo, pr, issues, result, report, decisions, gates):
     on_diff = diff_lines(files)
     findings = collect_findings(gates)
     run_thread = thread_runner(repo)
-    open_ids = set()
+    open_ids, rejected_ids = set(), set()
     if any(thread and not followup for *_, thread, followup in findings):
         try:
-            open_ids = {t["id"] for t in T.list_open_threads(run_thread, repo, pr)}
+            threads = T.list_threads(run_thread, repo, pr, rejected=True)
         except T.ThreadsFailed as exc:
             raise PostFailed(STAGE_THREADS, exc.error)
+        open_ids = {t["id"] for t in threads if not t["resolved"]}
+        rejected_ids = {t["id"] for t in threads if t["resolved"]}
 
     comments, off_diff, on_thread, replies, followups = [], [], [], [], []
     for path, line, inline, listed, thread, followup in findings:
@@ -336,7 +344,15 @@ def post(repo, pr, issues, result, report, decisions, gates):
         elif thread in open_ids:
             # An open thread already raises it: reply there, open no new thread.
             on_thread.append(f"{where} (thread `{thread}`)")
-            replies.append((thread, f"{REREVIEW_PREFIX}\n\n{inline}"))
+            replies.append((thread, f"{REREVIEW_PREFIX}\n\n{inline}", False))
+        elif thread in rejected_ids:
+            # The runner rejected and resolved it, yet this review still holds it
+            # (#444, D2): answer there and reopen it, so the disagreement is open.
+            # The review is posted before the reply, so the body states the
+            # intent, not a reopen that may still fail (exit 3, stage thread).
+            on_thread.append(f"{where} (rejected thread `{thread}`, "
+                            "reopened with a thread reply after this review)")
+            replies.append((thread, f"{REREVIEW_PREFIX}\n\n{inline}", True))
         elif line is not None and line in on_diff.get(path, ()):
             comments.append({"path": path, "line": line, "side": DIFF_SIDE, "body": inline})
         else:
@@ -369,9 +385,9 @@ def post(repo, pr, issues, result, report, decisions, gates):
     # One failed reply does not stop the others; the failure names every
     # failed thread and the replies already posted.
     reply_urls, reply_errors = [], []
-    for thread, text in replies:
+    for thread, text, reopen in replies:
         try:
-            reply_urls.append(T.reply(run_thread, thread, text)["reply_url"])
+            reply_urls.append(T.reply(run_thread, thread, text, reopen=reopen)["reply_url"])
         except (T.ThreadsFailed, PostFailed) as exc:
             reply_errors.append(f"thread {thread}: {exc.error}")
     if reply_errors:

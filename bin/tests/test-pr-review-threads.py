@@ -13,7 +13,9 @@ on an HTTP error, STUB_GQL_ERROR=reply answers with a GraphQL "errors" list.
 Covers: list returns only unresolved threads (outdated included) over every
 page, with each comment's author_type and the thread's app_thread (#430); each reply body starts with the queue-runner marker; the outcome texts;
 resolve for fixed, followup and rejected --resolve only; --app goes through the token script; usage errors
-send nothing; failures are a JSON result with exit 3.
+send nothing; failures are a JSON result with exit 3; list --rejected adds the
+resolved review-app threads the runner rejected, and reply(reopen=True)
+unresolves a thread before the reply (#444).
 
 When adding a case, check it actually constrains the script: break the rule
 in pr-review-threads.py, confirm THIS test goes red, then revert.
@@ -67,6 +69,8 @@ if args[:2] != ["api", "graphql"] or req is None:
 q = req["query"]
 if "reviewThreads" in q:
     kind = "list"
+elif "unresolveReviewThread" in q:
+    kind = "unresolve"
 elif "resolveReviewThread" in q:
     kind = "resolve"
 elif "addPullRequestReviewThreadReply" in q:
@@ -89,6 +93,9 @@ elif kind == "reply":
 elif kind == "resolve":
     print(json.dumps({"data": {"resolveReviewThread": {"thread": {"id": req["variables"]["thread"],
                                                                   "isResolved": True}}}}))
+elif kind == "unresolve":
+    print(json.dumps({"data": {"unresolveReviewThread": {"thread": {"id": req["variables"]["thread"],
+                                                                    "isResolved": False}}}}))
 else:
     print(f"gh stub: unexpected query {q}", file=sys.stderr); sys.exit(1)
 '''
@@ -137,7 +144,18 @@ PAGES = [
      "nodes": [thread("PRRT_old", outdated=True, comment_id=103),
                thread("PRRT_ours", comment_id=104, later=[(HUMAN, f"{MARKER}\nleft: see decision card")]),
                thread("PRRT_mixed", comment_id=105, later=[(HUMAN, "I disagree, this does hold")]),
-               human_opened]},
+               human_opened,
+               # A reopened rejection whose re-review reply failed (#444): open,
+               # its rejected: reply still last.
+               thread("PRRT_reopened", comment_id=110,
+                      later=[(HUMAN, f"{MARKER}\nrejected: by design")]),
+               # Resolved threads for list --rejected (#444, D2).
+               thread("PRRT_rejected", resolved=True, comment_id=107,
+                      later=[(HUMAN, f"{MARKER}\nrejected: by design")]),
+               thread("PRRT_fixed", resolved=True, comment_id=108,
+                      later=[(HUMAN, f"{MARKER}\nfixed in abc1234")]),
+               thread("PRRT_rej_then_human", resolved=True, comment_id=109,
+                      later=[(HUMAN, f"{MARKER}\nrejected: by design"), (HUMAN, "ok, agreed")])]},
 ]
 (STUB / "pages.json").write_text(json.dumps(PAGES))
 
@@ -154,8 +172,12 @@ def calls():
 
 def of_kind(kind):
     needle = {"list": "reviewThreads", "reply": "addPullRequestReviewThreadReply",
-              "resolve": "resolveReviewThread"}[kind]
-    return [c for c in calls() if needle in (c["input"] or {}).get("query", "")]
+              "resolve": "resolveReviewThread", "unresolve": "unresolveReviewThread"}[kind]
+    found = [c for c in calls() if needle in (c["input"] or {}).get("query", "")]
+    if kind == "resolve":
+        # "resolveReviewThread" is a substring of the unresolve mutation's name.
+        found = [c for c in found if "unresolveReviewThread" not in c["input"]["query"]]
+    return found
 
 
 def run(*args, env_extra=None):
@@ -181,7 +203,7 @@ r, out = run("list", "--repo", "owner/repo", "--pr", "42")
 ids = [t["id"] for t in out] if isinstance(out, list) else []
 check("list: exit 0", r.returncode == 0)
 check("list: only unresolved threads, outdated included, over both pages",
-      ids == ["PRRT_open", "PRRT_old", "PRRT_ours", "PRRT_mixed", "PRRT_human"])
+      ids == ["PRRT_open", "PRRT_old", "PRRT_ours", "PRRT_mixed", "PRRT_human", "PRRT_reopened"])
 check("list: both pages were read (second with the first page's cursor)",
       [c["input"]["variables"].get("cursor") for c in of_kind("list")] == [None, "1"])
 check("list: owner, name and PR number are the query variables",
@@ -206,9 +228,33 @@ check("list (#430): a queue-runner reply (marker) by a user keeps it an app_thre
 check("list (#430): a human reply without the marker makes it no app_thread",
       app.get("PRRT_mixed") is False)
 check("list (#430): a thread a human opened is no app_thread", app.get("PRRT_human") is False)
+check("list: every entry says it is not resolved",
+      all(t.get("resolved") is False for t in out or []))
+rejected_before = {t["id"]: t.get("rejected_before") for t in out or []}
+check("list (#444): an open thread holding a queue-runner rejected: reply is rejected_before",
+      rejected_before.get("PRRT_reopened") is True)
+check("list (#444): a left or human reply, or none, is not rejected_before",
+      all(rejected_before.get(t) is False for t in ("PRRT_open", "PRRT_ours", "PRRT_mixed")))
 check("list: no mutation sent", of_kind("reply") == [] and of_kind("resolve") == [])
 check("list without --app runs gh as the user (no token script)",
       not (STUB / "token.log").exists() and all(c["gh_token"] is None for c in calls()))
+
+print("--- list --rejected (#444, D2) ---")
+r, out = run("list", "--repo", "owner/repo", "--pr", "42", "--rejected")
+ids = [t["id"] for t in out] if isinstance(out, list) else []
+check("list --rejected: exit 0", r.returncode == 0)
+check("list --rejected: the open threads plus the resolved review-app thread whose last reply "
+      "is a queue-runner rejected:",
+      ids == ["PRRT_open", "PRRT_old", "PRRT_ours", "PRRT_mixed", "PRRT_human", "PRRT_reopened",
+              "PRRT_rejected"])
+by_id = {t["id"]: t for t in out or []}
+check("list --rejected: the rejected thread is marked resolved, the open ones not",
+      by_id.get("PRRT_rejected", {}).get("resolved") is True
+      and by_id.get("PRRT_open", {}).get("resolved") is False)
+check("list --rejected: the rejected thread is rejected_before",
+      by_id.get("PRRT_rejected", {}).get("rejected_before") is True)
+check("list --rejected: a resolved thread fixed, or one a human answered after the rejection, "
+      "is not listed", "PRRT_fixed" not in ids and "PRRT_rej_then_human" not in ids)
 
 r, out = run("list", "--repo", "owner/repo", "--pr", "42", env_extra={"STUB_FAIL": "list"})
 check("list: gh error -> exit 3, status failed, stage list",
@@ -330,6 +376,51 @@ check("resolve error after the reply: exit 3, stage resolve, reply_posted true w
       r.returncode == 3 and out and out.get("stage") == "resolve" and out.get("reply_posted") is True
       and out.get("reply_url", "").endswith("discussion_r777"))
 
+# --- reply(reopen=True), the module call of pre-merge-post.py (#444, D2) ----------------
+
+print("--- reply reopen ---")
+import importlib.util
+_spec = importlib.util.spec_from_file_location("pr_review_threads", SCRIPT)
+T = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(T)
+sent = []
+
+
+def fake_run(stage, payload):
+    sent.append((stage, payload["query"]))
+    if "unresolveReviewThread" in payload["query"]:
+        return json.dumps({"data": {"unresolveReviewThread": {"thread": {"isResolved": False}}}})
+    return json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"url": "u"}}}})
+
+
+res = T.reply(fake_run, "PRRT_rejected", "Still applies", reopen=True)
+check("reopen: the thread is unresolved first, then the reply goes out",
+      [s for s, _ in sent] == [T.STAGE_UNRESOLVE, T.STAGE_REPLY]
+      and "unresolveReviewThread" in sent[0][1])
+check("reopen: the result says reopened and not resolved",
+      res.get("reopened") is True and res.get("resolved") is False)
+sent.clear()
+res = T.reply(fake_run, "PRRT_open", "Still applies")
+check("no reopen: only the reply", [s for s, _ in sent] == [T.STAGE_REPLY]
+      and res.get("reopened") is False)
+
+
+def failing_unresolve(stage, payload):
+    if stage == T.STAGE_UNRESOLVE:
+        return json.dumps({"errors": [{"message": "forbidden"}]})
+    return fake_run(stage, payload)
+
+
+sent.clear()
+try:
+    T.reply(failing_unresolve, "PRRT_rejected", "Still applies", reopen=True)
+    check("reopen failure raises ThreadsFailed before any reply", False)
+except T.ThreadsFailed as exc:
+    # No reply posted: the thread keeps its rejected: reply last, so
+    # list --rejected still finds it in a later round.
+    check("reopen failure raises ThreadsFailed before any reply",
+          exc.stage == T.STAGE_UNRESOLVE and sent == [])
+
 # --- CLI --------------------------------------------------------------------------------
 
 print("--- CLI ---")
@@ -339,6 +430,7 @@ check("--help documents the marker, the outcomes and the exit codes",
       MARKER in r.stdout and "fixed in <sha>" in r.stdout and "left: see decision card" in r.stdout
       and "Exit codes" in r.stdout)
 check("--help documents --resolve for rejected", "--resolve" in r.stdout)
+check("--help documents list --rejected", "--rejected" in r.stdout)
 
 tmp.cleanup()
 

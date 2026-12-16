@@ -5,7 +5,7 @@ reply on one with the queue-runner marker, resolving it when it was fixed or
 moved to a follow-up issue (#379).
 
 Usage:
-  pr-review-threads.py list  --repo <owner/name> --pr <N> [--app]
+  pr-review-threads.py list  --repo <owner/name> --pr <N> [--app] [--rejected]
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] fixed <sha>
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] [--resolve] rejected <reason>
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] left
@@ -25,9 +25,22 @@ list: every unresolved review thread of the PR, outdated ones included, as
 one JSON list on stdout:
 
   [{"id": "PRRT_...", "path": "bin/x.sh", "line": 12, "original_line": 10,
-    "outdated": false, "app_thread": true,
+    "outdated": false, "app_thread": true, "resolved": false,
+    "rejected_before": false,
     "comments": [{"id": 123, "author": "login", "author_type": "Bot",
                   "url": "...#discussion_r123", "body": "..."}]}]
+
+  --rejected (#444) adds the resolved review-app threads (app_thread true)
+  whose last comment is a queue-runner `rejected:` reply, with "resolved":
+  true: a finding the runner rejected and resolved (reply --resolve rejected).
+  /pre-merge --post matches a re-review's findings against them, so a finding
+  that still holds is answered in that thread instead of a new one.
+
+  "rejected_before" (#444) is true when any comment of the thread is a
+  queue-runner `rejected:` reply. On an open review-app thread it means a
+  re-review reopened a rejection (or its resolve failed): the fix round never
+  rejects it again. It does not depend on the wording of the re-review's
+  reply, and it holds also when the reopen succeeded but that reply failed.
 
   "id" is what reply --thread takes. A comment's "id" is the number in a
   `#discussion_r<id>` URL, so a review comment maps to its thread. "line" is
@@ -60,11 +73,18 @@ rework.md) never reads it as review input. The outcome fixes the text:
 
   Result on stdout:
     {"status": "replied", "thread": "...", "outcome": "fixed",
-     "reply_url": "...", "resolved": true}
+     "reply_url": "...", "resolved": true, "reopened": false}
+
+pre-merge-post.py calls reply() of this module with reopen=True for such a
+rejected thread: the thread is unresolved (stage "unresolve") before the
+reply, so the disagreement is open again for the next round, and a failure
+of either step never hides the thread from list --rejected. The CLI never
+reopens, so its "reopened" is always false.
 
 A GitHub failure prints {"status": "failed", "stage": "list|reply|resolve",
 "error": "...", "reply_posted": false|true} on stdout ("reply_url" too when
-the reply is on the thread but the resolve failed).
+the reply is on the thread but the resolve failed). The stage "unresolve"
+comes only from reply() with reopen=True, never from the CLI.
 
 Exit codes:
   0  listed, or replied (and resolved for fixed, followup and
@@ -112,6 +132,8 @@ STATUS_FAILED = "failed"
 STAGE_LIST = "list"
 STAGE_REPLY = "reply"
 STAGE_RESOLVE = "resolve"
+STAGE_UNRESOLVE = "unresolve"
+REJECTED_PREFIX = f"{OUTCOME_REJECTED}:"
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -150,6 +172,12 @@ mutation($thread: ID!, $body: String!) {
 RESOLVE_MUTATION = """
 mutation($thread: ID!) {
   resolveReviewThread(input: {threadId: $thread}) { thread { id isResolved } }
+}
+"""
+
+UNRESOLVE_MUTATION = """
+mutation($thread: ID!) {
+  unresolveReviewThread(input: {threadId: $thread}) { thread { id isResolved } }
 }
 """
 
@@ -217,8 +245,23 @@ def is_app_thread(comments):
                for c in comments[1:])
 
 
-def list_open_threads(run, repo, pr):
-    """Every unresolved review thread of the PR, in the list shape of --help."""
+def is_runner_rejection(comment):
+    """True when the comment is a queue-runner `rejected:` reply."""
+    body = comment["body"] or ""
+    if not body.startswith(MARKER):
+        return False
+    return body[len(MARKER):].strip().startswith(REJECTED_PREFIX)
+
+
+def is_rejected_by_runner(comments):
+    """True when the last comment is a queue-runner `rejected:` reply."""
+    return bool(comments) and is_runner_rejection(comments[-1])
+
+
+def list_threads(run, repo, pr, rejected=False):
+    """The unresolved review threads of the PR, in the list shape of --help; with
+    rejected, also the resolved review-app threads the queue runner rejected
+    (#444, D2)."""
     owner, name = repo.split("/", 1)
     threads, cursor = [], None
     while True:
@@ -229,17 +272,21 @@ def list_open_threads(run, repo, pr):
             raise ThreadsFailed(STAGE_LIST, f"no pull request #{pr} in {repo}")
         page = pull["reviewThreads"]
         for node in page["nodes"]:
-            if node.get("isResolved"):
-                continue
+            resolved = bool(node.get("isResolved"))
             comments = [{"id": c.get("databaseId"),
                          "author": (c.get("author") or {}).get("login"),
                          "author_type": (c.get("author") or {}).get("__typename"),
                          "url": c.get("url"), "body": c.get("body", "")}
                         for c in node["comments"]["nodes"]]
+            app_thread = is_app_thread(comments)
+            if resolved and not (rejected and app_thread and is_rejected_by_runner(comments)):
+                continue
             threads.append({
                 "id": node["id"], "path": node.get("path"), "line": node.get("line"),
                 "original_line": node.get("originalLine"), "outdated": bool(node.get("isOutdated")),
-                "app_thread": is_app_thread(comments), "comments": comments,
+                "app_thread": app_thread, "resolved": resolved,
+                "rejected_before": any(is_runner_rejection(c) for c in comments),
+                "comments": comments,
             })
         info = page["pageInfo"]
         if not info.get("hasNextPage"):
@@ -247,8 +294,17 @@ def list_open_threads(run, repo, pr):
         cursor = info["endCursor"]
 
 
-def reply(run, thread, text, resolve=False):
-    """Reply on a thread with the marker; resolve it after when asked."""
+def reply(run, thread, text, resolve=False, reopen=False):
+    """Reply on a thread with the marker; resolve it after when asked, or
+    unresolve it first (reopen, a rejected thread a re-review re-raises, #444).
+
+    reopen unresolves before the reply: a failed unresolve posts nothing, so
+    the thread keeps its `rejected:` reply last and list --rejected still finds
+    it; a failed reply leaves it open, where list finds it too."""
+    if resolve and reopen:
+        raise Usage("resolve and reopen exclude each other")
+    if reopen:
+        graphql(run, STAGE_UNRESOLVE, UNRESOLVE_MUTATION, {"thread": thread})
     data = graphql(run, STAGE_REPLY, REPLY_MUTATION, {"thread": thread, "body": marked(text)})
     url = (((data.get("addPullRequestReviewThreadReply") or {}).get("comment")) or {}).get("url", "")
     if resolve:
@@ -257,7 +313,7 @@ def reply(run, thread, text, resolve=False):
         except ThreadsFailed as exc:
             exc.reply_url = url
             raise
-    return {"thread": thread, "reply_url": url, "resolved": resolve}
+    return {"thread": thread, "reply_url": url, "resolved": resolve, "reopened": reopen}
 
 
 # --- gh -----------------------------------------------------------------------------
@@ -314,6 +370,8 @@ def main(argv=None):
     p_list.add_argument("--repo", required=True, type=repo_arg)
     p_list.add_argument("--pr", required=True, type=pr_arg)
     p_list.add_argument("--app", action="store_true")
+    p_list.add_argument("--rejected", action="store_true",
+                        help="also the resolved review-app threads the queue runner rejected")
     p_reply = sub.add_parser("reply", help="reply on a thread with the queue-runner marker")
     p_reply.add_argument("--repo", required=True, type=repo_arg)
     p_reply.add_argument("--thread", required=True)
@@ -327,7 +385,7 @@ def main(argv=None):
     run = gh_runner(args.repo, args.app)
     try:
         if args.command == "list":
-            print(json.dumps(list_open_threads(run, args.repo, args.pr), indent=2))
+            print(json.dumps(list_threads(run, args.repo, args.pr, rejected=args.rejected), indent=2))
             return EXIT_OK
         if not args.thread.strip():
             raise Usage("--thread must not be empty")

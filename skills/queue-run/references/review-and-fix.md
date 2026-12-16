@@ -9,7 +9,9 @@ each with a fixed response format the loop session reads:
   hands back for a re-review. After a first review `APPROVE` with open
   review-app threads it runs as the **thread round** (#430, D3): the same
   prompt, and a re-review only when it reports a change outside the threads'
-  lines or tests it could not get green (D2).
+  lines or tests it could not get green (D2). After a re-review `APPROVE`
+  with open review-app threads it runs once more as the **second thread
+  round** (#444, D1); see "After the fix round".
 
 Both are reusable steps. Step 4c calls them after `PR_OPENED`; the rework of
 an `agent-pr` issue after its release (#300) calls the same fix round and the
@@ -105,8 +107,11 @@ per human reason. Never pick a verdict yourself; the verdict helper does.
 An earlier round may have left open review threads on the PR. pre-merge
 matches your findings against them (Phase 8, "Open review threads"): a
 finding an open thread already raises gets that thread's id, and
-`pre-merge-post.py` replies there instead of opening a new thread. Never
-reply on a thread or resolve one any other way.
+`pre-merge-post.py` replies there instead of opening a new thread. The same
+holds for a review-app thread an earlier fix round rejected and resolved
+(pre-merge lists it with `--rejected`, #444): a finding that is its problem
+gets its id, and the reply reopens it. Never reply on a thread or resolve or
+reopen one any other way.
 
 Triage each finding as in "Out-of-scope findings" of
 ~/.claude/skills/queue-run/references/review-and-fix.md: pre-merge marks a
@@ -160,7 +165,7 @@ PR's existing branch from its existing worktree; it never opens a PR.
 | `<repo>` | The checkout the loop started in (only read) |
 | `<pr>`, `<pr-url>` | The open PR |
 | `<worktree>`, `<branch>` | The PR's worktree and head branch (Step 4c: the `WORKTREE` of `PR_OPENED`; #300: the worktree on the PR's head branch, see `rework.md`) |
-| `<comments>` | One or more URLs of what to address, one per line: a review (`...#pullrequestreview-<id>`), a review comment (`...#discussion_r<id>`) or a PR/issue comment (`...#issuecomment-<id>`). Step 4c passes the `REVIEW_URL` of the `BLOCKING` review, or of the `APPROVE` review for the thread round |
+| `<comments>` | One or more URLs of what to address, one per line: a review (`...#pullrequestreview-<id>`), a review comment (`...#discussion_r<id>`) or a PR/issue comment (`...#issuecomment-<id>`). Step 4c passes the `REVIEW_URL` of the `BLOCKING` review, of the `APPROVE` review for the thread round, or of the re-review `APPROVE` for the second thread round |
 
 `<toolkit-root>` in the prompt is not a placeholder: leave it as written. The
 prompt defines it, and the sub-agent resolves it.
@@ -266,6 +271,16 @@ back to the human with no review-app thread left unanswered. Only a thread
 that already carries a `left` reply of an earlier round, whose decision-card
 question no comment in the list answers, stays as it is without a new reply.
 
+**A rejection the reviewer still holds** (#444, D2). An open review-app
+thread the list marks `"rejected_before": true` (one of its comments is a
+queue-runner `rejected:` reply) was reopened by the re-review, also when
+the re-review's own reply on it is missing: the reviewer and the earlier
+fix round disagree. Never reject it again. Fix it
+when it holds, is in scope and the fix is small and needs no decision;
+otherwise it is a `left` finding with the question whether the finding or
+the earlier rejection holds (options: fix it in this PR, keep the rejection
+and resolve the thread), so the human settles it on the decision card.
+
 A finding has a thread when it is an inline comment (its
 `#discussion_r<id>`, or an inline comment of a review, is a `comments[].id`
 of a thread) or when the review body names its thread id. Per such thread,
@@ -365,13 +380,46 @@ feed the decision card (below); `followup` lines do not.
 The caller measures the fix sub-agent's tokens, then:
 
 - `FIXED` after a `BLOCKING` review, or in a rework: spawns the **Reviewer**
-  again with the same inputs (the re-review). Its verdict is the final one;
-  there is no second fix round.
+  again with the same inputs (the re-review). There is no second fix round
+  for blocking findings.
 - `FIXED` of a thread round (after a first review `APPROVE`): a re-review
   only when `OUTSIDE_THREADS` is `yes` or `TESTS` is `red` (#430, D2).
   Otherwise the `APPROVE` stands as the final verdict.
 - `ESCALATED`, `FAILED` or no report: no re-review. The PR stays as it is
   and the issue gets `needs-human` at the release.
+
+**Second thread round** (#444, D1). A re-review `APPROVE` can open new
+review-app threads, or reopen a rejected one (D2). List the open threads as
+in Step 4c step 3 (`pr-review-threads.py list`) and count the **unanswered**
+ones: `"app_thread": true`, and no comment of it is the queue runner's
+`left: see decision card` reply (the body `<!-- queue-runner -->`, a
+newline, then that text). Any comment counts, not only the last: a
+re-review that still holds a `left` finding replies "Still applies" on its
+thread, and that reply does not make it unanswered. A `left` thread of the
+earlier round is already on the decision card and gets no new reply, so it
+alone starts no round; it still gives the release its note. After a second
+thread round the decision card takes the `left`, `left (scope)` and
+`rejected` lines of both rounds' `ROUND`, since the second round does not
+repeat a `left` thread of the first.
+
+- at least one: spawn the Fix round once more with `<comments>` = the
+  re-review's `REVIEW_URL` (the second thread round). After it, the caller
+  reads the issue's labels as in Step 5: `needs-human` there now comes from
+  this round and counts as its `ESCALATED`. On `FIXED`, #430 D2 decides one
+  final re-review: only on `OUTSIDE_THREADS: yes` or `TESTS: red`. Its
+  verdict is the final one, and the loop answers no thread it opens. After
+  a final re-review `APPROVE`, list the threads once more (into
+  `/tmp/<project>-queue-threads-<N>-3.json`) and count the unanswered ones
+  as above: at least one is a `needs-human` release with the decision card
+  (reason `review-app thread open`); a failed list (exit 3) is a release
+  with a note holding the list error.
+- none: the re-review `APPROVE` is the final verdict.
+- the list fails (exit 3): no second thread round; the release takes a note
+  with the list error, as after a first review.
+
+At most one second thread round per iteration. A re-review `BLOCKING`,
+`HUMAN` or not posted gets none (#444, D3): it already goes to the human
+with the decision card.
 
 A fix round never runs after a `HUMAN` verdict: a scope or escalation
 question decides whether the code should exist at all (#288, D4).

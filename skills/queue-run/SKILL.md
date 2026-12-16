@@ -255,7 +255,7 @@ failed or escalated run costs just as much):
   the whole-issue total is then unknown (Step 5).
 
 Step 4c measures each sub-agent it spawns the same way, one file per agent:
-`-review-1`, `-review-2` and `-fix` instead of `-issue`. Only files measured in
+`-review-1`, `-review-2`, `-review-3`, `-fix` and `-fix-2` instead of `-issue`. Only files measured in
 this iteration count; a file left from an earlier run of the issue does not.
 
 The `subagent_tokens` of a completion notice is not this number: it is roughly
@@ -278,7 +278,8 @@ never the issue sub-agent's plan or report (#288, D1).
 2. First review `BLOCKING`: spawn the **Fix round** with `<comments>` = its
    `REVIEW_URL`; measure it into `-fix`. On `FIXED`, spawn the Reviewer again
    with the same inputs (the re-review), measured into `-review-2`. Exactly
-   one fix round and one re-review, whatever the re-review says.
+   one fix round for the blocking findings, whatever the re-review says; a
+   re-review `APPROVE` goes on to step 5.
 3. First review `APPROVE` with open review-app threads (#430): count them
    with `~/.claude/bin/cmd-save.sh /tmp/<project>-queue-threads-<N>.json ~/.claude/bin/pr-review-threads.py list --repo <owner/name> --pr <pr>`,
    the threads with `"app_thread": true` (`<pr>` the `number` read above,
@@ -287,12 +288,28 @@ never the issue sub-agent's plan or report (#288, D1).
    spawn the **Fix round** with `<comments>` = the review's `REVIEW_URL` (the
    thread round); measure it into `-fix`. On `FIXED`, a re-review (into
    `-review-2`) only when it reports `OUTSIDE_THREADS: yes` or `TESTS: red`
-   (#430, D2); otherwise the `APPROVE` stays the final verdict. None: no
-   thread round. A failed list (exit 3): no thread round either, and the
-   release takes a note (Step 5), since unanswered review-app threads may
-   remain.
+   (#430, D2); a re-review `APPROVE` goes on to step 5, otherwise the
+   `APPROVE` stays the final verdict. None: no thread round. A failed list
+   (exit 3): no thread round either, and the release takes a note (Step 5),
+   since unanswered review-app threads may remain.
 4. Any other first review: no fix round. `HUMAN` wins over `BLOCKING` (D4):
    no fix round even when the review lists HIGH findings.
+5. Re-review `APPROVE` (after step 2 or 3): the **second thread round**
+   (#444, D1, "After the fix round" in `review-and-fix.md`). List the
+   threads as in step 3, into `/tmp/<project>-queue-threads-<N>-2.json`,
+   and count the unanswered review-app threads (a thread that carries the
+   runner's `left` reply does not count, also when the re-review replied on
+   it after that). At least one: spawn the Fix
+   round with `<comments>` = the re-review's `REVIEW_URL`, measured into
+   `-fix-2`, then read the labels as in Step 5 (`needs-human` now counts as
+   its `ESCALATED`); on `FIXED`, a final re-review (into `-review-3`) only on
+   `OUTSIDE_THREADS: yes` or `TESTS: red`. After a final re-review
+   `APPROVE`, list and count once more, into
+   `/tmp/<project>-queue-threads-<N>-3.json`: the loop answers none of
+   them, so any count or a failed list goes to Step 5 as an open thread.
+   None: the re-review `APPROVE` is final. A failed list: no second thread
+   round, and the release takes a note. At most one second thread round per iteration; a re-review
+   `BLOCKING`, `HUMAN` or not posted gets none (D3).
 
 While a sub-agent of this step runs, the "Sub-agent running" rule of
 "Pacing" holds: release nothing, claim nothing.
@@ -301,8 +318,8 @@ Then sum the tokens per phase and for the whole issue, from the files of
 this iteration that measured (`agent-tokens.py --sum` adds `--json` outputs):
 
 ```bash
-~/.claude/bin/cmd-save.sh /tmp/<project>-queue-tokens-<N>-review.json ~/.claude/bin/agent-tokens.py --sum <review-1> [<review-2>] --json
-~/.claude/bin/cmd-save.sh /tmp/<project>-queue-tokens-<N>-fix.json ~/.claude/bin/agent-tokens.py --sum <fix> --json
+~/.claude/bin/cmd-save.sh /tmp/<project>-queue-tokens-<N>-review.json ~/.claude/bin/agent-tokens.py --sum <review-1> [<review-2>] [<review-3>] --json
+~/.claude/bin/cmd-save.sh /tmp/<project>-queue-tokens-<N>-fix.json ~/.claude/bin/agent-tokens.py --sum <fix> [<fix-2>] --json
 ```
 
 A phase is known only when every agent in it measured; a phase with a failed
@@ -342,20 +359,28 @@ release after a review (every row with a note but the fix round's), post the
 PR's decision card ("Decision card" in `review-and-fix.md`) and put its URL
 in the note.
 
+After a second thread round (Step 4c step 5) the fix-round rows read the
+last fix round's report and the last re-review: the second thread round and
+its final re-review, or the re-review it followed when D2 asked for none. A
+`left` finding or failed reply of the earlier round still gives a note, and
+so does an unanswered review-app thread, or a failed list, of the list after
+the final re-review (Step 4c step 5): "a review-app thread still open" below
+covers it, since the THREADS line predates that re-review.
+
 | Review outcome (Step 4c) | Release |
 |---|---|
-| First review `APPROVE`, thread list failed (exit 3) | `release <N> pr <url> <note>`, the list error in the note |
+| First review `APPROVE`, or a re-review `APPROVE`, thread list failed (exit 3) | `release <N> pr <url> <note>`, the list error in the note |
 | First review `APPROVE`, no thread round | `release <N> pr <url>` |
 | First review `HUMAN` (question, options and recommendation are in the review) | `release <N> pr <url> <note>` |
 | First review not posted | `release <N> pr <url> <note>`, the error in the note |
 | Fix round (thread round included) `ESCALATED`, `FAILED` or no report | `release <N> pr <url> <note>` |
-| Fix round (thread round included) `FIXED` with a `left` finding (`left (scope)` included) or a failed thread reply (THREADS `failed` is not `none`), or a review-app thread still open (THREADS `open` above 0, also without a `left` line), or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
+| Fix round (thread round included) `FIXED` with a `left` finding (`left (scope)` included) or a failed thread reply (THREADS `failed` is not `none`), or a review-app thread still open (THREADS `open` above 0, also without a `left` line; or, after a final re-review of a second thread round, its thread list counts one or fails), or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
 | Fix round (thread round included) `FIXED`, and a re-review `APPROVE` or none (a thread round without one, D2) | `release <N> pr <url>` |
 
 These releases also pass, before `release`, each run log option that has a
 value: `--review <V>` (first review: `APPROVE`, `BLOCKING`, `HUMAN`, or
-`error` when not posted), `--review-final <V>` (the re-review, same values;
-left out without one), `--review-findings <FINDINGS>` (of the first review,
+`error` when not posted), `--review-final <V>` (the last re-review, same
+values; left out without one), `--review-findings <FINDINGS>` (of the first review,
 when a count), and `--review-tokens /tmp/<project>-queue-tokens-<N>-review.json`
 and `--fix-tokens /tmp/<project>-queue-tokens-<N>-fix.json` when that phase
 is known.
@@ -429,6 +454,11 @@ with its thread counts (#430), from its THREADS line; an `ESCALATED` or
   on `ESCALATED`, `FAILED` or no report `[review: APPROVE -> threads escalated]` or
   `[review: APPROVE -> threads failed]`; a `left` finding or failed reply adds
   `, needs-human` after the counts
+- a second thread round (#444) appends its own step after the re-review,
+  with its own counts: `[review: BLOCKING -> APPROVE after fix; threads 4 replied, 4 resolved, 0 open -> threads 2 replied, 2 resolved, 0 open]`,
+  and with a final re-review `-> APPROVE after threads; threads ...` (or
+  `needs-human`, `HUMAN`, `not posted (<reason>)`, `threads escalated`,
+  `threads failed`, as above)
 - a rework iteration (its variants are in `references/rework.md`): `queue: #<N> rework PR <url> [review: APPROVE] (fixed 3, rejected 1, left 0; threads 4 replied, 4 resolved, 0 open) (<summary>) [budget 4/10]`
 - `queue: #<N> escalated (needs-human) (<summary>) [budget 3/10]`
 - `queue: #<N> failed (first failure, back in queue) (<summary>) [budget 3/10]` or `(second failure, needs-human) (<summary>) [budget 3/10]`
