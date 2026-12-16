@@ -305,14 +305,18 @@ until it does.
 - Allowed against the running environment: read-only commands (`docker ps`,
   `docker logs`, a GET request, a probe such as
   `docker exec <api> alembic current`) and the project's documented test entry
-  point, also when it runs through `docker compose exec`. A stack you started
+  point, also when it runs through `docker compose exec`, as long as it uses a
+  test database of your own where the project supports one (see below). A stack you started
   yourself (Step F's isolated stack) is yours: you may restart, migrate and
   seed it.
 - A test that runs a real script must put a failing `docker` stub first in
   `PATH`, and assert it was not called. Stub `docker-compose`, `podman` and the
   DB clients the script calls the same way. A script that calls one of them by
   absolute path (`/usr/bin/docker`) bypasses `PATH`: override that path through
-  the script's own variable, or do not run the script.
+  the script's own variable, or do not run the script. When calling docker is
+  what the script under test does, a stub that records and answers its calls
+  replaces the failing one, and the test asserts those calls; either way no
+  call reaches the real binary.
 - Run tests against a test database of your own (per worktree or per issue) when
   the project supports one, never against a shared one.
 - Never stop or remove a container you did not start yourself. Report contention
@@ -413,15 +417,20 @@ commands, and an isolated stack (a per-worktree compose project, a disposable
 container) if it has one. Never guess a container name, script path or command;
 if the project defines no API container, skip this step and report SKIP with the
 reason. A missing isolated stack is no reason to skip: use the running stack
-read-only.
+read-only. A missing login helper is no reason to guess one: call only the
+endpoints that need no login, and list the others as not smoke-tested.
 
 Which stack: the isolated stack when the project defines one. You start it, so
 you may restart, migrate and seed it, and you stop it before you respond,
-also when you stop early or respond with FAILED. Otherwise the
+also when you stop early or respond with FAILED. This worktree's isolated stack,
+found running from an earlier verification run, is yours too: stop it and start
+it fresh. Otherwise the
 running stack, read-only (see "Running environment"): no restart, no migration,
 no seeding, no DB writes.
-1. Check that the stack serves this branch: `~/.claude/bin/wait-for-healthy.sh <api_container>`,
-   and on the running stack also that its container runs `<worktree>`'s source
+1. Check that the stack serves this branch: `~/.claude/bin/wait-for-healthy.sh <api_container>`.
+   On the isolated stack, then apply the branch's migrations with the
+   project's migrate command.
+   On the running stack, also check that its container runs `<worktree>`'s source
    and has no pending migration. When the stack does not serve the branch's code,
    report `SMOKE_TEST: SKIP` with the reason, put the command the user could run
    (restart, migrate) under `KNOWN_ISSUES`, and do not run it
@@ -432,7 +441,8 @@ no seeding, no DB writes.
    not smoke-tested in the SMOKE_TEST line
 4. Call each new/modified endpoint, verify 2xx + correct JSON structure. On the
    running stack call only endpoints without side effects; list the others as
-   not smoke-tested in the SMOKE_TEST line
+   not smoke-tested in the SMOKE_TEST line. When not one new/modified endpoint
+   was called, the result is `SMOKE_TEST: SKIP` with the reason, never PASS
 5. On 500: check `docker logs <api_container> --tail 30` and fix the root cause in
    `<worktree>`. Re-run on the isolated stack; on the running stack, when the fix
    needs a restart to load, report SKIP as in step 1
@@ -478,13 +488,14 @@ running environment.
 - A COLLECTION failure is never a "known issue" to carry into the PR body: an
   unloadable test tree means no test in the project runs, so there is no green
   evidence for anything else in this report
-- If all are PASS/WARN/SKIP → store `KNOWN_ISSUES` and `AC_UNVERIFIED` for inclusion in the PR body, proceed to Phase 4
+- If all are PASS/WARN/SKIP → store `KNOWN_ISSUES` (as under "On FAILED" below) and `AC_UNVERIFIED` for inclusion in the PR body, proceed to Phase 4
 
 **On FAILED:**
 - Investigate the error in the orchestrator (the sub-agent couldn't complete verification)
-- Store its `KNOWN_ISSUES` for the PR body, as above. A later run's
-  `KNOWN_ISSUES` adds to the stored ones and never replaces them, so a repair
-  command of a FAILED run still reaches the PR body
+- Store its `KNOWN_ISSUES` for the PR body. Repair commands for the user add
+  up across runs: a later run never drops one, so a repair command of a FAILED
+  run still reaches the PR body. Remaining review findings come from the
+  latest run only, so a finding a later run fixed leaves the list
 - Fix in `<worktree>` and re-spawn
 
 ### Step 4: Verify claims with evidence
