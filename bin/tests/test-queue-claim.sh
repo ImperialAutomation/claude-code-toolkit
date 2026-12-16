@@ -84,7 +84,8 @@ pr_json() { # <P>: the PR as gh pr list/view shows it
         c=null
     fi
     jq -n --argjson n "$1" --argjson l "$(file_labels_json "$P/$1/labels")" --argjson c "$c" \
-        '{number: $n, url: "https://github.com/o/r/pull/\($n)", labels: $l, closingIssuesReferences: $c}'
+        --arg s "$(cat "$P/$1/state" 2>/dev/null || echo OPEN)" \
+        '{number: $n, url: "https://github.com/o/r/pull/\($n)", state: $s, labels: $l, closingIssuesReferences: $c}'
 }
 case "$1" in
     repo)
@@ -149,6 +150,9 @@ case "$1" in
                 [[ "$1" == */pull/* && "$1" != https://github.com/o/r/pull/* ]] && { echo "PR of another repo: $1" >&2; exit 1; }
                 p="${1##*/}"; shift
                 [[ -d "$P/$p" ]] || { echo "no PR $p" >&2; exit 1; }
+                # Like gh: a closed or merged PR is refused.
+                [[ "$(cat "$P/$p/state" 2>/dev/null || echo OPEN)" == "OPEN" ]] \
+                    || { echo "Pull request #$p is closed. Only draft pull requests can be marked as \"ready for review\"" >&2; exit 1; }
                 if [[ "${1:-}" == "--undo" ]]; then touch "$P/$p/draft"; else rm -f "$P/$p/draft"; fi ;;
             *) echo "unexpected gh pr call: $cmd $*" >&2; exit 1 ;;
         esac
@@ -1312,6 +1316,45 @@ run release 17 rework https://github.com/o/r/pull/42
 check "release, ready for review fails: exit 1" "1" "$RC"
 check "release, ready for review fails: stderr says it stays a draft" "yes" "$(contains "$ERR" "stays a draft")"
 check "release, ready for review fails: claim kept" "yes" "$(has 17 agent-wip)"
+
+for closed in CLOSED MERGED; do
+    reset_stub
+    issue 17 2026-01-01 agent-pr agent-rework agent-wip
+    pr 42 17 queue:working
+    draft_pr 42
+    echo "$closed" > "$STUB/prs/42/state"
+    run release 17 rework https://github.com/o/r/pull/42
+    check "release, PR $closed meanwhile: exit 0" "0" "$RC"
+    check "release, PR $closed meanwhile: warns" "yes" "$(contains "$ERR" "no longer open")"
+    check "release, PR $closed meanwhile: label set, claim released" "queue:ready no" \
+        "$(pr_labels 42) $(has 17 agent-wip)"
+done
+
+# The other closing issue waits on a human, not on a rework claim (#470).
+for skip in needs-human epic; do
+    reset_stub
+    issue 17 2026-01-01 agent-pr agent-rework agent-wip
+    issue 18 2026-01-02 agent-pr agent-rework "$skip"
+    pr 42 17,18 queue:working
+    draft_pr 42
+    run release 17 rework https://github.com/o/r/pull/42
+    want="queue:ready"; [[ "$skip" == needs-human ]] && want="queue:needs-decision"
+    check "shared PR, #18 has agent-rework and $skip: not kept working" "no $want" \
+        "$(pr_draft 42) $(pr_labels 42)"
+done
+
+# escalated/failed apply the same check for other closing issues (#470 1A).
+for outcome in escalated failed; do
+    reset_stub
+    issue 17 2026-01-01 agent-pr agent-rework agent-wip needs-human
+    issue 18 2026-01-02 agent-pr agent-rework
+    pr 42 17,18 queue:working
+    draft_pr 42
+    if [[ "$outcome" == failed ]]; then run release 17 failed "$MSG"; else run release 17 escalated; fi
+    check "shared PR, $outcome while #18 has its round to come: exit 0" "0" "$RC"
+    check "shared PR, $outcome while #18 has its round to come: stays a draft with queue:working" \
+        "yes queue:working" "$(pr_draft 42) $(pr_labels 42)"
+done
 
 reset_stub
 issue 17 2026-01-01 agent-pr

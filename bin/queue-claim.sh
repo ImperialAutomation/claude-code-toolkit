@@ -105,7 +105,8 @@
 #                          `needs-decision` with a message file (also for
 #                          `rework`). A PR that closes several issues stays
 #                          `working` while another open one of them still has
-#                          `agent-wip` or `agent-rework`, and becomes
+#                          `agent-wip`, or `agent-rework` without `needs-human`
+#                          or `epic` (a rework claim takes it), and becomes
 #                          `needs-decision` when another has `needs-human`:
 #                          the last release sets its final state.
 #   pr <url> <message-file>
@@ -132,7 +133,8 @@
 #                          it already has `agent-failed`: adds `needs-human`
 #                          as well, so no later claim takes it (#188, D5).
 #   escalated and failed put every open PR closing <N> that is still
-#   `working` in the state `needs-decision`; other PRs are left alone.
+#   `working` in the state `needs-decision` (a PR that closes several issues
+#   stays `working` as above); other PRs are left alone.
 # log-runner  Appends the runner session's own row to the run log (#270),
 #           without any gh call: empty issue and PR URL, outcome `runner`,
 #           the four token totals and agent count from --tokens (the
@@ -199,6 +201,8 @@ STATE_DECISION="needs-decision"
 STATE_READY="ready"
 PR_STATES=("$STATE_WORKING" "$STATE_DECISION" "$STATE_READY")
 STATE_LABEL_PREFIX="queue:"
+# GitHub's state of an open PR (gh pr view --json state).
+PR_OPEN_STATE="OPEN"
 declare -A STATE_COLORS=(
     [$STATE_WORKING]="fbca04"
     [$STATE_DECISION]="d93f0b"
@@ -245,23 +249,19 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# valid_verdict <value>: empty (not given) or one of REVIEW_VERDICTS.
-valid_verdict() {
-    [[ -z "$1" ]] && return 0
-    local v
-    for v in "${REVIEW_VERDICTS[@]}"; do
-        [[ "$1" == "$v" ]] && return 0
+# in_list <value> <item>...: <value> is one of the items.
+in_list() {
+    local value="$1" item
+    shift
+    for item in "$@"; do
+        [[ "$value" == "$item" ]] && return 0
     done
     return 1
 }
 
-# valid_state <value>: one of PR_STATES.
-valid_state() {
-    local s
-    for s in "${PR_STATES[@]}"; do
-        [[ "$1" == "$s" ]] && return 0
-    done
-    return 1
+# valid_verdict <value>: empty (not given) or one of REVIEW_VERDICTS.
+valid_verdict() {
+    [[ -z "$1" ]] || in_list "$1" "${REVIEW_VERDICTS[@]}"
 }
 
 # read_tokens <json-file>: the four totals, the agent count and the summary of
@@ -374,7 +374,7 @@ case "$command" in
     pr-state)
         [[ $# -eq 2 && -n "$1" ]] || usage
         pr_arg="$1"; state_arg="$2"
-        valid_state "$state_arg" \
+        in_list "$state_arg" "${PR_STATES[@]}" \
             || { echo "error: state must be one of ${PR_STATES[*]}: '$state_arg'" >&2; usage; }
         $release_options && { echo "error: --tokens, --review* and --fix-tokens belong to release" >&2; usage; }
         ;;
@@ -523,10 +523,12 @@ pr_number() {
 # when leaving it. A failed conversion to a draft only warns (a plan without
 # drafts); a failed conversion out of one is exit 1, since a draft cannot be
 # merged whatever its label says (on a PR that is no draft, `gh pr ready`
-# succeeds). <pr> goes to gh as given, so a URL keeps its own repository; the number is
-# only for the messages.
+# succeeds), unless the PR is no longer open: gh refuses `ready` on a closed
+# or merged PR, which has nothing left to merge, so that only warns. <pr> goes
+# to gh as given, so a URL keeps its own repository; the number is only for
+# the messages.
 set_pr_state() {
-    local target="$1" pr state="$2" s
+    local target="$1" pr state="$2" s viewed
     local -a edit_args=()
     pr=$(pr_number "$1")
     ensure_state_labels
@@ -544,39 +546,55 @@ set_pr_state() {
     gh pr edit "$target" "${edit_args[@]}" >/dev/null \
         || gh_fail "set the state '$state' on PR #$pr"
     if [[ "$state" != "$STATE_WORKING" ]]; then
-        gh pr ready "$target" >/dev/null \
-            || gh_fail "mark PR #$pr ready for review; it says '$state' but stays a draft"
+        if ! gh pr ready "$target" >/dev/null; then
+            viewed=$(gh pr view "$target" --json state 2>/dev/null) || viewed=""
+            viewed=$(jq -r '.state // empty' <<< "$viewed" 2>/dev/null) || viewed=""
+            # Unreadable, or still open: a draft that the label calls mergeable.
+            [[ -z "$viewed" || "$viewed" == "$PR_OPEN_STATE" ]] \
+                && gh_fail "mark PR #$pr ready for review; it says '$state' but stays a draft"
+            echo "warning: PR #$pr is no longer open; only its label says '$state'" >&2
+        fi
     fi
     return 0
 }
 
-# prs_to_state <N> <state> [<only-label>]: put every open PR that closes issue
-# <N> of its own repository and carries <only-label> in <state>; without
+# closing_prs <N> [<only-label>]: the URL of every open PR that closes issue
+# <N> of its own repository and carries <only-label>, one per line; without
 # <only-label>, the PR that closes it when it is the only one (the PR a rework
 # round works on). A closing reference to another repository's #<N> does not
 # count.
-prs_to_state() {
-    local listed prs p
+closing_prs() {
+    local listed
     listed=$(gh pr list --state open --limit "$GH_FETCH_LIMIT" --json url,labels,closingIssuesReferences) \
         || gh_fail "list the open PRs closing #$1"
-    prs=$(jq -r --argjson n "$1" --arg only "${3:-}" \
+    jq -r --argjson n "$1" --arg only "${2:-}" \
             '[.[] | (.url | sub("/pull/[0-9]+$"; "/issues/\($n)")) as $issue
                   | select(any((.closingIssuesReferences // [])[]; .url == $issue))] as $closing
              | if $only == "" then (if ($closing | length) == 1 then $closing[0].url else empty end)
-               else ($closing[] | select([.labels[].name] | index([$only]) != null) | .url) end' <<< "$listed") \
+               else ($closing[] | select([.labels[].name] | index([$only]) != null) | .url) end' <<< "$listed" \
         || gh_fail "read the open PRs closing #$1: $listed"
+}
+
+# working_prs_to_decision <N>: an escalated or failed release of issue <N>
+# hands each `working` PR closing it to the human, with the same check for
+# its other closing issues as a pr/rework release with a note (#470 1A).
+working_prs_to_decision() {
+    local prs p state
+    prs=$(closing_prs "$1" "$STATE_LABEL_PREFIX$STATE_WORKING") || exit 1
     for p in $prs; do
-        set_pr_state "$p" "$2"
+        state=$(release_pr_state "$p" "$1" true) || exit 1
+        set_pr_state "$p" "$state"
     done
 }
 
 # release_pr_state <pr> <N> <has-note>: the state a pr/rework release of
 # issue <N> gives <pr>. Another open issue the PR closes in its own
-# repository that still has agent-wip or agent-rework keeps it `working`
-# (its round is still to come, #470 1A); else a note, or another such issue
-# with needs-human, gives `needs-decision`; else `ready`.
+# repository that still has agent-wip, or agent-rework that claim --rework
+# takes (none of REWORK_SKIP_LABELS), keeps it `working` (its round is still
+# to come, #470 1A); else a note, or another such issue with needs-human,
+# gives `needs-decision`; else `ready`.
 release_pr_state() {
-    local viewed others i labels decision="$3"
+    local viewed others i labels l pending decision="$3"
     viewed=$(gh pr view "$1" --json url,closingIssuesReferences) \
         || gh_fail "read the issues PR #$(pr_number "$1") closes"
     others=$(jq -r --argjson n "$2" \
@@ -587,7 +605,16 @@ release_pr_state() {
     for i in $others; do
         labels=$(labels_of "$i") || gh_fail "read the labels of #$i"
         grep -qxF "state:OPEN" <<< "$labels" || continue
-        if grep -qxF -e "$WIP_LABEL" -e "$REWORK_LABEL" <<< "$labels"; then
+        pending=false
+        if grep -qxF -- "$WIP_LABEL" <<< "$labels"; then
+            pending=true
+        elif grep -qxF -- "$REWORK_LABEL" <<< "$labels"; then
+            pending=true
+            for l in "${REWORK_SKIP_LABELS[@]}"; do
+                grep -qxF -- "$l" <<< "$labels" && pending=false
+            done
+        fi
+        if $pending; then
             echo "PR #$(pr_number "$1") stays '$STATE_WORKING': #$i, which it closes too, still has its round to come" >&2
             echo "$STATE_WORKING"
             return 0
@@ -649,7 +676,8 @@ do_claim() {
             # R1): make it a draft first (#470). In a subshell, so a gh
             # failure there returns here to undo the claim.
             if [[ "$claim_label" == "$REWORK_LABEL" ]] \
-                    && ! ( prs_to_state "$n" "$STATE_WORKING" ); then
+                    && ! ( prs=$(closing_prs "$n") || exit 1
+                           for p in $prs; do set_pr_state "$p" "$STATE_WORKING"; done ); then
                 gh issue edit "$n" --remove-label "$WIP_LABEL" >/dev/null \
                     || echo "warning: could not drop '$WIP_LABEL' from #$n again" >&2
                 gh_fail "put the PR of #$n in the state '$STATE_WORKING'; #$n is not claimed"
@@ -703,7 +731,7 @@ do_release() {
             ;;
         escalated)
             labels=$(labels_of "$issue") || gh_fail "read the labels of #$issue"
-            prs_to_state "$issue" "$STATE_DECISION" "$STATE_LABEL_PREFIX$STATE_WORKING"
+            working_prs_to_decision "$issue"
             if ! grep -qxF -- "$HUMAN_LABEL" <<< "$labels"; then
                 echo "warning: #$issue was released as escalated but had no '$HUMAN_LABEL'; adding it" >&2
                 edit_args+=(--add-label "$HUMAN_LABEL")
@@ -715,7 +743,7 @@ do_release() {
             ;;
         failed)
             labels=$(labels_of "$issue") || gh_fail "read the labels of #$issue"
-            prs_to_state "$issue" "$STATE_DECISION" "$STATE_LABEL_PREFIX$STATE_WORKING"
+            working_prs_to_decision "$issue"
             {
                 echo "$COMMENT_MARKER"
                 if grep -qxF -- "$FAILED_LABEL" <<< "$labels"; then

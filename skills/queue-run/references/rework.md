@@ -188,8 +188,9 @@ review with `queue:ready`; with the note it adds `needs-human`, puts the note
 in the issue comment and gives the PR `queue:needs-decision` instead.
 `escalated` and `failed` give `queue:needs-decision` to the PR when it is
 still `queue:working` (#470). A PR that closes several issues stays
-`queue:working` while another of them still has `agent-rework` or
-`agent-wip`; the last release sets its final state. Before a `rework`
+`queue:working`, whatever the outcome, while another of them still has
+`agent-wip`, or `agent-rework` without `needs-human`; the last release sets
+its final state. Before a `rework`
 release with a note, post the PR's decision card ("Decision card" in
 `review-and-fix.md`; the questions of the `left` lines, `scope` for the `left (scope)` ones, `--gates` and the
 `rejected` lines for a `BLOCKING` re-review, `--human` for a `HUMAN` one).

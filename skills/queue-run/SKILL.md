@@ -417,8 +417,8 @@ Every release also sets the PR state (#470): `pr <url>` makes the PR ready
 for review with `queue:ready`, `pr <url> <note>` with `queue:needs-decision`;
 `escalated` and `failed` give `queue:needs-decision` to an open PR closing the
 issue that is still `queue:working`. A PR that closes several issues stays
-`queue:working` while another of them still has `agent-wip` or
-`agent-rework`. A PR carries exactly one `queue:*` state label; the filtered
+`queue:working`, whatever the outcome, while another of them still has
+`agent-wip`, or `agent-rework` without `needs-human`. A PR carries exactly one `queue:*` state label; the filtered
 PR list shows what may be merged.
 
 For a failure, first write `/tmp/<project>-queue-failure-<N>.md` with the
