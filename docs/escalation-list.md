@@ -112,7 +112,7 @@ repository when missing:
 
 | PR label | Meaning |
 |---|---|
-| `queue:working` | A sub-agent of the loop works on the PR; it is a draft, so GitHub does not merge it. From the moment the PR is opened, or `claim --rework` claims its issue, until the release |
+| `queue:working` | A sub-agent of the loop works on the PR; it is a draft, so GitHub does not merge it. From the moment the PR is opened, or `claim --rework` claims its issue, until the release (of the last issue it closes that still has `agent-wip` or `agent-rework`) |
 | `queue:needs-decision` | Ready for review, but a decision of yours comes first: the release had a note (`needs-human`), or the run escalated or failed while the PR was `queue:working` |
 | `queue:ready` | Ready for review and to merge: the release had no note |
 

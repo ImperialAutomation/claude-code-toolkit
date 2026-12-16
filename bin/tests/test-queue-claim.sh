@@ -14,7 +14,7 @@
 #   gh issue edit <N> [--add-label X]... [--remove-label X]...
 #   gh issue comment <N> --body-file <file>   appended to $STUB/comments/<N>
 # PRs live in $STUB/prs/<P>/ (`labels`, `closes`, `draft` when a draft) for
-# `gh pr list|edit|ready [--undo]`; the repository's labels in
+# `gh pr list|view|edit|ready [--undo]`; the repository's labels in
 # $STUB/repo-labels for `gh label list|create`.
 # Races are simulated with hooks: $STUB/after-list runs after a list call,
 # $STUB/after-claim-<N> after agent-wip is added to <N>. $STUB/fail-<cmd>
@@ -73,6 +73,19 @@ P="$STUB/prs"
 file_labels_json() { # <labels-file>
     if [[ -s "$1" ]]; then jq -R '{name: .}' "$1" | jq -s .; else echo '[]'; fi
 }
+pr_json() { # <P>: the PR as gh pr list/view shows it
+    local c
+    # A `closes` line is <N> or <owner/repo>#<N>; no file: null.
+    if [[ -f "$P/$1/closes" ]]; then
+        c=$(jq -R 'select(length > 0) | (if test("#") then split("#") else ["o/r", .] end) as $r
+                | {number: ($r[1] | tonumber), url: "https://github.com/\($r[0])/issues/\($r[1])"}' \
+                "$P/$1/closes" | jq -s .)
+    else
+        c=null
+    fi
+    jq -n --argjson n "$1" --argjson l "$(file_labels_json "$P/$1/labels")" --argjson c "$c" \
+        '{number: $n, url: "https://github.com/o/r/pull/\($n)", labels: $l, closingIssuesReferences: $c}'
+}
 case "$1" in
     repo)
         echo "o/r"; exit 0 ;;
@@ -110,19 +123,14 @@ case "$1" in
                 out='[]'
                 for p in $(ls "$P" 2>/dev/null); do
                     [[ "$(cat "$P/$p/state" 2>/dev/null || echo OPEN)" == "OPEN" ]] || continue
-                    # A `closes` line is <N> or <owner/repo>#<N>; no file: null.
-                    if [[ -f "$P/$p/closes" ]]; then
-                        c=$(jq -R 'select(length > 0) | (if test("#") then split("#") else ["o/r", .] end) as $r
-                                | {number: ($r[1] | tonumber), url: "https://github.com/\($r[0])/issues/\($r[1])"}' \
-                                "$P/$p/closes" | jq -s .)
-                    else
-                        c=null
-                    fi
-                    out=$(jq --argjson n "$p" --argjson l "$(file_labels_json "$P/$p/labels")" \
-                            --argjson c "$c" \
-                            '. + [{number: $n, url: "https://github.com/o/r/pull/\($n)", labels: $l, closingIssuesReferences: $c}]' <<< "$out")
+                    out=$(jq --argjson pr "$(pr_json "$p")" '. + [$pr]' <<< "$out")
                 done
                 echo "$out" ;;
+            view)
+                [[ "$1" == */pull/* && "$1" != https://github.com/o/r/pull/* ]] && { echo "PR of another repo: $1" >&2; exit 1; }
+                p="${1##*/}"
+                [[ -d "$P/$p" ]] || { echo "no PR $p" >&2; exit 1; }
+                pr_json "$p" ;;
             edit)
                 # A .../pull/<n> URL of this repository, or a number.
                 [[ "$1" == */pull/* && "$1" != https://github.com/o/r/pull/* ]] && { echo "PR of another repo: $1" >&2; exit 1; }
@@ -1221,16 +1229,89 @@ reset_stub
 issue 17 2026-01-01 agent-pr agent-rework
 pr 42 17 agent-authored queue:ready
 pr 43 9 agent-authored queue:ready
-pr 44 17
-draft_pr 44
 run claim --rework
 check "rework claim: claimed" "17" "$OUT"
 check "rework claim: its PR back to draft with queue:working only" "yes agent-authored queue:working" \
     "$(pr_draft 42) $(pr_labels 42)"
 check "rework claim: another issue's PR left alone" "no agent-authored queue:ready" \
     "$(pr_draft 43) $(pr_labels 43)"
-check "rework claim: a PR closing the issue without agent-authored left alone" "yes " \
-    "$(pr_draft 44) $(pr_labels 44)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework
+pr 42 17 queue:ready
+run claim --rework
+check "rework claim, the only PR lacks agent-authored: still drafted" "yes queue:working" \
+    "$(pr_draft 42) $(pr_labels 42)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework
+pr 42 17 agent-authored queue:ready
+pr 44 17
+run claim --rework
+check "rework claim, two PRs close the issue: claimed (R1 escalates)" "17" "$OUT"
+check "rework claim, two PRs: neither is touched" "no agent-authored queue:ready|no " \
+    "$(pr_draft 42) $(pr_labels 42)|$(pr_draft 44) $(pr_labels 44)"
+
+# A PR closing several issues (#470 1A): one issue's release does not end the
+# state while another of its issues still has its round to come.
+for pending in agent-rework agent-wip; do
+    reset_stub
+    issue 17 2026-01-01 agent-pr agent-rework agent-wip
+    issue 18 2026-01-02 agent-pr "$pending"
+    pr 42 17,18 queue:working
+    draft_pr 42
+    run release 17 rework https://github.com/o/r/pull/42
+    check "shared PR, #18 has $pending: exit 0" "0" "$RC"
+    check "shared PR, #18 has $pending: stays a draft with queue:working" "yes queue:working" \
+        "$(pr_draft 42) $(pr_labels 42)"
+    check "shared PR, #18 has $pending: says why" "yes" "$(contains "$ERR" "#18")"
+done
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework agent-wip
+issue 18 2026-01-02 agent-pr agent-rework
+echo CLOSED > "$STUB/issues/18/state"
+pr 42 17,18 queue:working
+draft_pr 42
+run release 17 rework https://github.com/o/r/pull/42
+check "shared PR, the other issue closed: queue:ready" "no queue:ready" "$(pr_draft 42) $(pr_labels 42)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework agent-wip
+issue 18 2026-01-02 agent-pr needs-human
+pr 42 17,18 queue:working
+draft_pr 42
+run release 17 rework https://github.com/o/r/pull/42
+check "shared PR, the other issue waits on a human: queue:needs-decision" "no queue:needs-decision" \
+    "$(pr_draft 42) $(pr_labels 42)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework agent-wip
+pr 42 17,x/y#18 queue:working
+draft_pr 42
+run release 17 rework https://github.com/o/r/pull/42
+check "shared PR, another repository's #18 is not read: queue:ready" "no queue:ready" \
+    "$(pr_draft 42) $(pr_labels 42)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework agent-wip
+pr 42 17 queue:working
+draft_pr 42
+touch "$STUB/fail-pr-view"
+run release 17 rework https://github.com/o/r/pull/42
+check "release, PR view fails: exit 1" "1" "$RC"
+check "release, PR view fails: claim kept, PR still working" "yes yes queue:working" \
+    "$(has 17 agent-wip) $(pr_draft 42) $(pr_labels 42)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework agent-wip
+pr 42 17 queue:working
+draft_pr 42
+touch "$STUB/fail-pr-ready"
+run release 17 rework https://github.com/o/r/pull/42
+check "release, ready for review fails: exit 1" "1" "$RC"
+check "release, ready for review fails: stderr says it stays a draft" "yes" "$(contains "$ERR" "stays a draft")"
+check "release, ready for review fails: claim kept" "yes" "$(has 17 agent-wip)"
 
 reset_stub
 issue 17 2026-01-01 agent-pr

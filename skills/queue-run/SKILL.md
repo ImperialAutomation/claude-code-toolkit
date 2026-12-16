@@ -279,8 +279,9 @@ reads `OPEN`, and the labels (read as in Step 5) do not include
 First put the PR in the state `working` (draft + `queue:working`, #470), the
 backstop for the issue sub-agent's own call; it is idempotent:
 `~/.claude/bin/queue-claim.sh --repo <repo> pr-state <url> working`. Exit 1:
-report its stderr and stop the loop (see "Pacing"); the issue keeps
-`agent-wip`. The PR stays `working` through every review and fix round below,
+review nothing and go to Step 5, which releases `pr <url> <note>` with its
+stderr in the note (no decision card); that release sets the PR state
+itself. The PR stays `working` through every review and fix round below,
 until the release sets its final state (Step 5).
 
 The prompts, their inputs and response formats are in
@@ -389,6 +390,7 @@ covers it, since the THREADS line predates that re-review.
 | First review `APPROVE`, no thread round | `release <N> pr <url>` |
 | First review `HUMAN` (question, options and recommendation are in the review) | `release <N> pr <url> <note>` |
 | First review not posted | `release <N> pr <url> <note>`, the error in the note |
+| Step 4c's `pr-state` backstop exited 1 (no review ran) | `release <N> pr <url> <note>`, its stderr in the note |
 | Fix round (thread round included) `ESCALATED`, `FAILED` or no report | `release <N> pr <url> <note>` |
 | Fix round (thread round included) `FIXED` with a `left` finding (`left (scope)` included) or a failed thread reply (THREADS `failed` is not `none`), or a review-app thread still open (THREADS `open` above 0, also without a `left` line; or, after a final re-review of a second thread round, its thread list counts one or fails), or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
 | Fix round (thread round included) `FIXED`, and a re-review `APPROVE` or none (a thread round without one, D2) | `release <N> pr <url>` |
@@ -414,8 +416,10 @@ Every other issue:
 Every release also sets the PR state (#470): `pr <url>` makes the PR ready
 for review with `queue:ready`, `pr <url> <note>` with `queue:needs-decision`;
 `escalated` and `failed` give `queue:needs-decision` to an open PR closing the
-issue that is still `queue:working`. A PR carries exactly one `queue:*` state
-label; the filtered PR list shows what may be merged.
+issue that is still `queue:working`. A PR that closes several issues stays
+`queue:working` while another of them still has `agent-wip` or
+`agent-rework`. A PR carries exactly one `queue:*` state label; the filtered
+PR list shows what may be merged.
 
 For a failure, first write `/tmp/<project>-queue-failure-<N>.md` with the
 Write tool: the ERROR, ATTEMPTS and LAST_ERROR_OUTPUT of the report (or "the

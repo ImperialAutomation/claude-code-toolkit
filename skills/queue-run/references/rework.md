@@ -12,8 +12,8 @@ Only the human starts it, on the PR (#377): a reply to the PR's decision card
 posting what should change (a PR review, review comments, a PR comment).
 `claim --rework` finds both through the PR's closing issues and moves the
 labels itself: `needs-human` off the PR and the issues, `agent-rework` from
-the PR onto the issues, and puts the issue's open PR back to draft with
-`queue:working` (#470), so it cannot be merged during the round; the R5
+the PR onto the issues, and puts the issue's open PR (when it is the only
+one, as R1 needs) back to draft with `queue:working` (#470), so it cannot be merged during the round; the R5
 release sets its final state. `agent-rework` on the issue, set by hand once it has
 no `needs-human`, still works (`<toolkit-root>/docs/escalation-list.md`,
 `<toolkit-root>` the parent of `readlink -f ~/.claude/skills`). The loop pushes to
@@ -187,7 +187,9 @@ redone.
 review with `queue:ready`; with the note it adds `needs-human`, puts the note
 in the issue comment and gives the PR `queue:needs-decision` instead.
 `escalated` and `failed` give `queue:needs-decision` to the PR when it is
-still `queue:working` (#470). Before a `rework`
+still `queue:working` (#470). A PR that closes several issues stays
+`queue:working` while another of them still has `agent-rework` or
+`agent-wip`; the last release sets its final state. Before a `rework`
 release with a note, post the PR's decision card ("Decision card" in
 `review-and-fix.md`; the questions of the `left` lines, `scope` for the `left (scope)` ones, `--gates` and the
 `rejected` lines for a `BLOCKING` re-review, `--human` for a `HUMAN` one).

@@ -20,9 +20,9 @@
 #   needs-decision  ready for review + `queue:needs-decision`: answer first
 #   ready           ready for review + `queue:ready`: may be merged
 # Setting one removes the other two. A missing state label is created in the
-# repository (never with --force). A failed draft conversion (a plan without
-# drafts) is a warning: the label still shows the state. A failed label edit
-# is exit 1.
+# repository (never with --force). A failed conversion to a draft (a plan
+# without drafts) is a warning: the label still shows the state. A failed
+# label edit, or a failed conversion out of a draft, is exit 1.
 #
 # Release options, each optional; all but --tokens only fill run log columns:
 # --tokens <json-file>         the `agent-tokens.py --json` output for the
@@ -86,10 +86,12 @@
 #           edit that fails skips that PR with a warning (its issues are not
 #           claimed in this call; the next one retries the move) and does not
 #           stop the claim.
-#           The open `agent-authored` PRs closing the claimed issue are put in
-#           the state `working`; other PRs closing it are left alone. When that fails, the issue's `agent-wip` is dropped
-#           again and the claim exits 1: a rework never runs on a PR that
-#           looks mergeable.
+#           The open PR closing the claimed issue is put in the state
+#           `working` when it is the only one, whatever its labels: that is
+#           the PR the rework round works on. With none or several, the round
+#           starts no sub-agent and no PR is touched. When that fails, the
+#           issue's `agent-wip` is dropped again and the claim exits 1: a
+#           rework never runs on a PR that looks mergeable.
 # pr-state <pr> <state>
 #           Puts the PR (a number or a .../pull/<n> URL) in <state>. The issue
 #           sub-agent runs it with `working` right after it opens the PR.
@@ -101,7 +103,11 @@
 #                          them back. The `agent-pr` label must exist in the
 #                          repository. The PR state becomes `ready`, or
 #                          `needs-decision` with a message file (also for
-#                          `rework`).
+#                          `rework`). A PR that closes several issues stays
+#                          `working` while another open one of them still has
+#                          `agent-wip` or `agent-rework`, and becomes
+#                          `needs-decision` when another has `needs-human`:
+#                          the last release sets its final state.
 #   pr <url> <message-file>
 #                          the same, and also adds `needs-human` and puts the
 #                          file's text (why a human must look, e.g. a review
@@ -152,8 +158,6 @@ EPIC_LABEL="epic"
 FAILED_LABEL="agent-failed"
 PR_LABEL="agent-pr"
 REWORK_LABEL="agent-rework"
-# PR label /implement puts on every PR it opens; marks the loop's own PRs.
-AUTHORED_LABEL="agent-authored"
 # Labels that make an agent-ready issue unclaimable (#188, D7 for epic; #263
 # for agent-pr; #300 for agent-rework, which only claim --rework takes).
 SKIP_LABELS=("$WIP_LABEL" "$HUMAN_LABEL" "$EPIC_LABEL" "$PR_LABEL" "$REWORK_LABEL")
@@ -516,8 +520,10 @@ pr_number() {
 # set_pr_state <pr> <state>: draft for `working`, ready for review otherwise,
 # and the state's label as the only one of PR_STATES. The draft side comes
 # first when entering `working` (merge blocked as early as possible) and last
-# when leaving it. A failed draft toggle only warns (a plan without drafts).
-# <pr> goes to gh as given, so a URL keeps its own repository; the number is
+# when leaving it. A failed conversion to a draft only warns (a plan without
+# drafts); a failed conversion out of one is exit 1, since a draft cannot be
+# merged whatever its label says (on a PR that is no draft, `gh pr ready`
+# succeeds). <pr> goes to gh as given, so a URL keeps its own repository; the number is
 # only for the messages.
 set_pr_state() {
     local target="$1" pr state="$2" s
@@ -539,27 +545,56 @@ set_pr_state() {
         || gh_fail "set the state '$state' on PR #$pr"
     if [[ "$state" != "$STATE_WORKING" ]]; then
         gh pr ready "$target" >/dev/null \
-            || echo "warning: could not mark PR #$pr ready for review; it stays a draft" >&2
+            || gh_fail "mark PR #$pr ready for review; it says '$state' but stays a draft"
     fi
     return 0
 }
 
-# prs_to_state <N> <state> <only-label>: put every open PR that closes issue
-# <N> of its own repository and carries <only-label> in <state>. A closing
-# reference to another repository's #<N> does not count.
+# prs_to_state <N> <state> [<only-label>]: put every open PR that closes issue
+# <N> of its own repository and carries <only-label> in <state>; without
+# <only-label>, the PR that closes it when it is the only one (the PR a rework
+# round works on). A closing reference to another repository's #<N> does not
+# count.
 prs_to_state() {
     local listed prs p
     listed=$(gh pr list --state open --limit "$GH_FETCH_LIMIT" --json url,labels,closingIssuesReferences) \
         || gh_fail "list the open PRs closing #$1"
-    prs=$(jq -r --argjson n "$1" --arg only "$3" \
-            '.[] | (.url | sub("/pull/[0-9]+$"; "/issues/\($n)")) as $issue
-                 | select(any((.closingIssuesReferences // [])[]; .url == $issue))
-                 | select([.labels[].name] | index([$only]) != null)
-                 | .url' <<< "$listed") \
+    prs=$(jq -r --argjson n "$1" --arg only "${3:-}" \
+            '[.[] | (.url | sub("/pull/[0-9]+$"; "/issues/\($n)")) as $issue
+                  | select(any((.closingIssuesReferences // [])[]; .url == $issue))] as $closing
+             | if $only == "" then (if ($closing | length) == 1 then $closing[0].url else empty end)
+               else ($closing[] | select([.labels[].name] | index([$only]) != null) | .url) end' <<< "$listed") \
         || gh_fail "read the open PRs closing #$1: $listed"
     for p in $prs; do
         set_pr_state "$p" "$2"
     done
+}
+
+# release_pr_state <pr> <N> <has-note>: the state a pr/rework release of
+# issue <N> gives <pr>. Another open issue the PR closes in its own
+# repository that still has agent-wip or agent-rework keeps it `working`
+# (its round is still to come, #470 1A); else a note, or another such issue
+# with needs-human, gives `needs-decision`; else `ready`.
+release_pr_state() {
+    local viewed others i labels decision="$3"
+    viewed=$(gh pr view "$1" --json url,closingIssuesReferences) \
+        || gh_fail "read the issues PR #$(pr_number "$1") closes"
+    others=$(jq -r --argjson n "$2" \
+            '(.url | sub("/pull/[0-9]+$"; "/issues/")) as $base
+             | (.closingIssuesReferences // [])[]
+             | select(.number != $n and .url == "\($base)\(.number)") | .number' <<< "$viewed") \
+        || gh_fail "read the issues PR #$(pr_number "$1") closes: $viewed"
+    for i in $others; do
+        labels=$(labels_of "$i") || gh_fail "read the labels of #$i"
+        grep -qxF "state:OPEN" <<< "$labels" || continue
+        if grep -qxF -e "$WIP_LABEL" -e "$REWORK_LABEL" <<< "$labels"; then
+            echo "PR #$(pr_number "$1") stays '$STATE_WORKING': #$i, which it closes too, still has its round to come" >&2
+            echo "$STATE_WORKING"
+            return 0
+        fi
+        grep -qxF -- "$HUMAN_LABEL" <<< "$labels" && decision=true
+    done
+    if [[ "$decision" == true ]]; then echo "$STATE_DECISION"; else echo "$STATE_READY"; fi
 }
 
 do_claim() {
@@ -610,12 +645,11 @@ do_claim() {
         # Our own agent-wip is expected now; judge the rest.
         if claimable "$(grep -vxF -- "$WIP_LABEL" <<< "$after")" \
                 && { ! $needs_priority || prioritized "$after"; }; then
-            # A rework runs on its open agent PR: make it a draft first (#470);
-            # another PR closing the issue (a tracking PR, a human's) is not
-            # the loop's. In a subshell, so a gh failure there returns here to
-            # undo the claim.
+            # A rework runs on the only open PR closing the issue (rework.md
+            # R1): make it a draft first (#470). In a subshell, so a gh
+            # failure there returns here to undo the claim.
             if [[ "$claim_label" == "$REWORK_LABEL" ]] \
-                    && ! ( prs_to_state "$n" "$STATE_WORKING" "$AUTHORED_LABEL" ); then
+                    && ! ( prs_to_state "$n" "$STATE_WORKING" ); then
                 gh issue edit "$n" --remove-label "$WIP_LABEL" >/dev/null \
                     || echo "warning: could not drop '$WIP_LABEL' from #$n again" >&2
                 gh_fail "put the PR of #$n in the state '$STATE_WORKING'; #$n is not claimed"
@@ -636,7 +670,7 @@ comment() {
 }
 
 do_release() {
-    local body labels edit_args what
+    local body labels edit_args what state has_note=false
     body=$(mktemp)
     # Expanded now: the EXIT trap fires after this local is gone (set -u).
     trap "rm -f '$body'" EXIT
@@ -644,11 +678,10 @@ do_release() {
 
     case "$outcome" in
         pr|rework)
-            if [[ -n "$message_file" ]]; then
-                set_pr_state "$pr_url" "$STATE_DECISION"
-            else
-                set_pr_state "$pr_url" "$STATE_READY"
-            fi
+            [[ -n "$message_file" ]] && has_note=true
+            # A command substitution: its gh_fail exits only the subshell.
+            state=$(release_pr_state "$pr_url" "$issue" "$has_note") || exit 1
+            set_pr_state "$pr_url" "$state"
             if [[ "$outcome" == pr ]]; then
                 edit_args+=(--remove-label "$READY_LABEL" --add-label "$PR_LABEL")
                 what="opened $pr_url for this issue"
