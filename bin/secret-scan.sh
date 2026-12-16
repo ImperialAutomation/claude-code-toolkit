@@ -60,6 +60,14 @@ if [[ ${#SCAN_PATHS[@]} -eq 1 && ${#SCAN_DIRS[@]} -eq 1 ]]; then
   STRIP_PREFIX="${SCAN_DIRS[0]}/"
 fi
 
+# Created before the report header, so a "cannot scan" exit prints no report.
+# A failing mktemp under set -e would exit 1, EXIT_FINDINGS.
+if ! RG_ERR="$(mktemp)"; then
+  echo "Error: cannot create a temporary file for ripgrep's stderr; cannot scan." >&2
+  exit "$EXIT_CANNOT_SCAN"
+fi
+trap 'rm -f "$RG_ERR"' EXIT
+
 ISSUES=0
 
 echo "Secret Scan Report"
@@ -105,21 +113,13 @@ RG_ARGS=(
   -g '!docs/api/*'
 )
 
-# A failing mktemp under set -e would exit 1, EXIT_FINDINGS.
-if ! RG_ERR="$(mktemp)"; then
-  echo "Error: cannot create a temporary file for ripgrep's stderr; cannot scan." >&2
-  exit "$EXIT_CANNOT_SCAN"
-fi
-trap 'rm -f "$RG_ERR"' EXIT
-
 scan_pattern() {
   local label="$1"
   local pattern="$2"
   local context="${3:-}"
 
-  # rg exit codes: 0 matches, 1 no match, 2+ error. An error (also a partial
-  # one, such as an unreadable subdirectory) means files went unread, so no
-  # verdict is given. The status is read here, outside the command
+  # An rg error (also a partial one, such as an unreadable subdirectory) means
+  # files went unread, so no verdict is given. The status is read here, outside the command
   # substitution, because an exit inside $(...) only leaves the subshell.
   local results rc=0
   results="$(rg "${RG_ARGS[@]}" -e "$pattern" "${SCAN_PATHS[@]}" 2>"$RG_ERR")" || rc=$?
