@@ -119,6 +119,10 @@ check 2 "read-tree --reset"                     "git -C $BASE/wt read-tree --res
 check 2 "reset inside a process substitution" \
   "git -C $BASE/wt status > >(git -C $BASE/wt reset --hard)"
 check 2 "env -C <wt> git reset --hard"          "env -C $BASE/wt git reset --hard"
+check 2 "harmless add chained with reset --hard" \
+  "git -C $BASE/wt add x && git -C $BASE/wt reset --hard"
+check 2 "global options before reset --hard" \
+  "git -C $BASE/wt -c core.x=y --no-pager reset --hard"
 
 # Allowed: read-only stash verbs.
 check 0 "stash list is read-only"               "git -C $BASE/wt stash list"

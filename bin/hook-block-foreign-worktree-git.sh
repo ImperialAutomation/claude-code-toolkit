@@ -80,9 +80,10 @@ echo "$COMMAND" | grep -qE -- '-C[= ]|--git-dir[= ]' || exit 0
 # here does not apply, and treating them as destructive-by-path blocked restoring
 # your own stash in your own worktree.
 #
-# `checkout[^;&|]*[[:blank:]]--` catches the path separator after a ref, as in
-# `checkout HEAD -- <paths>`; the first alternative only sees it right after
-# `checkout`.
+# `checkout[[:blank:]][^;&|]*[[:blank:]]--([[:blank:]]|$)` catches a bare `--`
+# path separator after a ref, as in `checkout HEAD -- <paths>`; the first
+# alternative only sees it right after `checkout`. A long option such as
+# `--pathspec-from-file=` after a ref is not caught here (tracked in #419).
 DESTRUCTIVE_RE='(checkout[[:space:]]+--|checkout[[:blank:]][^;&|]*[[:blank:]]--([[:blank:]]|$)|checkout[[:space:]]+-f|restore\b|reset\b|clean\b|stash\b)'
 
 # --- A lone `checkout` that only creates or switches a branch (#322) ---------
@@ -102,7 +103,7 @@ DESTRUCTIVE_RE='(checkout[[:space:]]+--|checkout[[:blank:]][^;&|]*[[:blank:]]--(
 # the invocation cannot restore files.
 #
 # Anything else on the line (an operator, a redirection, a quote, `$`, a brace or
-# glob, `~`, a command in front of `git` such as xargs or find -exec, a newline)
+# glob, `~` outside the `-C` directory, a command in front of `git` such as xargs or find -exec, a newline)
 # falls outside the grammar and keeps the whole-line check. That over-blocks a
 # chained or redirected branch start, as before #322, and never lets through a
 # word the shell turns into an option or path at run time.
