@@ -40,6 +40,9 @@ export QUEUE_RUNS_LOG="$T/queue-runs.tsv"
 export QUEUE_STOP_FILE="$T/queue-stop"
 export QUEUE_IDLE_DIR="$T/queue-idle"
 export CLAUDE_CODE_SESSION_ID="sess-1"
+# A readable escalation list, so the other gate cases test their own rule.
+export QUEUE_ESCALATION_LIST="$T/escalation-list.md"
+echo "# Escalation list" > "$QUEUE_ESCALATION_LIST"
 
 HEADER=$'date\tissue\toutcome\tpr_url\tinput_tokens\tcache_creation_input_tokens\tcache_read_input_tokens\toutput_tokens\tagents\tsession'
 OLD_HEADER=$'date\tissue\toutcome\tpr_url\tinput_tokens\tcache_creation_input_tokens\tcache_read_input_tokens\toutput_tokens\tagents'
@@ -186,6 +189,46 @@ OUT=$(CLAUDE_CODE_SESSION_ID="" bash "$QB" gate 3 2>/dev/null); RC=$?
 check "empty session id: exit 1" "1" "$RC"
 OUT=$(CLAUDE_CODE_SESSION_ID="../x" bash "$QB" gate 3 2>/dev/null); RC=$?
 check "session id with a slash: exit 1" "1" "$RC"
+
+echo "== 4b. gate: escalation list unreadable (#440) =="
+reset
+OUT=$(QUEUE_ESCALATION_LIST="$T/missing.md" bash "$QB" gate 3 2>/dev/null); RC=$?
+check "missing list: exit 1" "1" "$RC"
+check "missing list: names it" "stop: escalation list unreadable at $T/missing.md" "$OUT"
+check "missing list: no loop start written" "no" \
+    "$([[ -e "$QUEUE_IDLE_DIR/sess-1.start" ]] && echo yes || echo no)"
+mkdir -p "$T/list-dir"
+OUT=$(QUEUE_ESCALATION_LIST="$T/list-dir" bash "$QB" gate 3 2>/dev/null); RC=$?
+check "a directory is not a readable list: exit 1" "1" "$RC"
+: > "$T/empty-list.md"
+OUT=$(QUEUE_ESCALATION_LIST="$T/empty-list.md" bash "$QB" gate 3 2>/dev/null); RC=$?
+check "an empty list: exit 1" "1" "$RC"
+check "an empty list: names it" "stop: escalation list unreadable at $T/empty-list.md" "$OUT"
+reset
+run gate 3
+check "readable list: exit 0" "0" "$RC"
+check "readable list: prints the budget" "budget 0/3" "$OUT"
+
+# Default path: the parent of `readlink -f ~/.claude/skills` plus
+# /docs/escalation-list.md, the resolution the skills use.
+reset
+TK="$T/toolkit"
+mkdir -p "$TK/skills" "$TK/docs" "$HOME/.claude"
+ln -s "$TK/skills" "$HOME/.claude/skills"
+OUT=$(env -u QUEUE_ESCALATION_LIST bash "$QB" gate 3 2>/dev/null); RC=$?
+check "default path, no list in the toolkit: exit 1" "1" "$RC"
+check "default path, no list: names the resolved path" \
+    "stop: escalation list unreadable at $TK/docs/escalation-list.md" "$OUT"
+echo "# Escalation list" > "$TK/docs/escalation-list.md"
+OUT=$(env -u QUEUE_ESCALATION_LIST bash "$QB" gate 3 2>/dev/null); RC=$?
+check "default path, list present: exit 0" "0" "$RC"
+rm "$HOME/.claude/skills"
+mkdir -p "$HOME/.claude/skills"
+OUT=$(env -u QUEUE_ESCALATION_LIST bash "$QB" gate 3 2>/dev/null); RC=$?
+check "skills not a symlink: exit 1" "1" "$RC"
+check "skills not a symlink: names the path under ~/.claude" \
+    "stop: escalation list unreadable at $HOME/.claude/docs/escalation-list.md" "$OUT"
+rm -rf "$HOME/.claude/skills"
 
 echo "== 5. idle counter =="
 reset

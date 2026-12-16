@@ -787,10 +787,12 @@ run claim --rework
 check "rework released: not claimed again" "" "$OUT"
 run claim
 check "rework released: plain claim does not take it either" "" "$OUT"
+# A readable list of its own, so the gate stops on the budget alone.
+echo "# Escalation list" > "$T/escalation-list.md"
 check "rework release counts in queue-budget.sh gate" "budget 1/2" \
-    "$(bash "$SCRIPT_DIR/../queue-budget.sh" gate 2 2>/dev/null)"
-bash "$SCRIPT_DIR/../queue-budget.sh" gate 1 >/dev/null 2>&1
-check "rework release uses up a budget of 1" "1" "$?"
+    "$(QUEUE_ESCALATION_LIST="$T/escalation-list.md" bash "$SCRIPT_DIR/../queue-budget.sh" gate 2 2>/dev/null)"
+check "rework release uses up a budget of 1" "stop: budget used up (1/1)" \
+    "$(QUEUE_ESCALATION_LIST="$T/escalation-list.md" bash "$SCRIPT_DIR/../queue-budget.sh" gate 1 2>/dev/null)"
 
 reset_stub
 issue 3 2026-01-01 agent-rework agent-wip

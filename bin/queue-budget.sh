@@ -24,7 +24,12 @@
 #                  that column have nine fields and never count; the review
 #                  columns (#297) come after it and do not move it. A
 #                  `runner` row (the session's own tokens, #270) is not a
-#                  release and never counts.
+#                  release and never counts;
+#                - the escalation list <toolkit-root>/docs/escalation-list.md
+#                  is not a readable, non-empty file (#440). <toolkit-root> is the parent
+#                  of `readlink -f ~/.claude/skills`, the resolution the skills
+#                  use. The cause is machine-wide, so the loop stops before a
+#                  claim instead of failing every issue it would claim.
 #                Otherwise prints `budget <used>/<budget>` and exits 0. The
 #                first such gate of a session records the loop start in
 #                ~/.claude/queue-idle/<session-id>.start; later gates leave it,
@@ -47,7 +52,8 @@
 #                keeps the start, so a second stop can retry. Exit 0 always
 #                (it never fails the stop).
 #
-# QUEUE_RUNS_LOG, QUEUE_STOP_FILE and QUEUE_IDLE_DIR override the three paths.
+# QUEUE_RUNS_LOG, QUEUE_STOP_FILE and QUEUE_IDLE_DIR override the three paths;
+# QUEUE_ESCALATION_LIST overrides the escalation list's path.
 #
 # Exit codes:
 #   0  continue
@@ -59,6 +65,10 @@ set -uo pipefail
 RUNS_LOG="${QUEUE_RUNS_LOG:-$HOME/.claude/queue-runs.tsv}"
 STOP_FILE="${QUEUE_STOP_FILE:-$HOME/.claude/queue-stop}"
 IDLE_DIR="${QUEUE_IDLE_DIR:-$HOME/.claude/queue-idle}"
+# The escalation list, relative to <toolkit-root> (the parent of the resolved
+# ~/.claude/skills).
+SKILLS_LINK="$HOME/.claude/skills"
+ESCALATION_LIST_REL="docs/escalation-list.md"
 # Column of the session id in the run log (queue-claim.sh, SESSION_COLUMN).
 SESSION_FIELD=10
 # The id becomes a file name: no slashes, no dot-only names.
@@ -104,6 +114,20 @@ session_ok() {
     fi
 }
 
+# escalation_list: the path the gate checks. Without the override it is
+# <toolkit-root>/docs/escalation-list.md; when ~/.claude/skills does not
+# resolve, the unresolved path is used, so the stop line still names one.
+escalation_list() {
+    if [[ -n "${QUEUE_ESCALATION_LIST:-}" ]]; then
+        echo "$QUEUE_ESCALATION_LIST"
+        return
+    fi
+    local skills
+    skills=$(readlink -f "$SKILLS_LINK" 2>/dev/null) || skills="$SKILLS_LINK"
+    [[ -n "$skills" ]] || skills="$SKILLS_LINK"
+    echo "$(dirname "$skills")/$ESCALATION_LIST_REL"
+}
+
 idle_file() { echo "$IDLE_DIR/$SESSION_ID"; }
 start_file() { echo "$IDLE_DIR/$SESSION_ID$START_SUFFIX"; }
 
@@ -121,6 +145,12 @@ do_gate() {
     fi
     if (( used >= limit )); then
         echo "stop: budget used up ($used/$limit)"
+        return 1
+    fi
+    local list
+    list=$(escalation_list)
+    if [[ ! -f "$list" || ! -r "$list" || ! -s "$list" ]]; then
+        echo "stop: escalation list unreadable at $list"
         return 1
     fi
     record_start
