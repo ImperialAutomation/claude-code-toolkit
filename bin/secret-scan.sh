@@ -10,7 +10,18 @@ set -euo pipefail
 # Example: secret-scan.sh /path/to/project
 #          secret-scan.sh src/components src/pages/Login.tsx
 #
-# Exit codes: 0 clean, 1 potential secrets found, 2 a path does not exist.
+# Requires ripgrep (rg) on PATH.
+#
+# Exit codes: 0 clean, 1 potential secrets found, 2 cannot scan (ripgrep
+# missing, or a path does not exist).
+
+# Without ripgrep every pattern search comes back empty, which would report
+# CLEAN without scanning a file. Checked first, with builtins only.
+if ! command -v rg >/dev/null 2>&1; then
+  echo "Error: ripgrep (rg) not found on PATH; cannot scan." >&2
+  echo "Install ripgrep and re-run secret-scan.sh." >&2
+  exit 2
+fi
 
 (( $# == 0 )) && set -- .
 
