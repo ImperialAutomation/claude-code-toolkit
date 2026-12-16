@@ -72,14 +72,17 @@ in the sub-agents.
 ~/.claude/bin/queue-budget.sh gate <budget>
 ```
 
-It checks, between issues only, the three conditions that end the loop:
+It checks, between issues only, the four conditions that end the loop:
 
 - the stop file `~/.claude/queue-stop` exists. Create it (`touch`) to stop a
   running loop after its current issue. The loop never deletes it: remove it
   yourself before starting a new loop (D7);
 - `CLAUDE_CODE_SESSION_ID` is missing: the budget cannot be counted, so the
   loop fails closed (D8);
-- this session's releases in `~/.claude/queue-runs.tsv` reached `<budget>`.
+- this session's releases in `~/.claude/queue-runs.tsv` reached `<budget>`;
+- `<toolkit-root>/docs/escalation-list.md` is not readable (#440, D1). The
+  cause is machine-wide, so the loop stops before a claim instead of
+  failing every issue it would claim.
 
 The first gate that lets the loop go on records the loop start; "Stop the
 loop" measures this session's own tokens from there (#270).
@@ -403,6 +406,12 @@ sub-agent ended without a report"), and the worktree path when there is one.
 adds `needs-human` too (#188, D5). The worktree and branch of a failed run stay
 in place: a retry reuses them, and a human may want to look.
 
+A `failed` release whose report names the unreadable escalation list (refine's
+`Stopped: escalation list unreadable at <path>`, or Step B's FAILED with that
+path) stops the loop after the release (#440, D2): the gate passed, but the
+sub-agent still could not read the list, and every next issue would fail the
+same way.
+
 A non-zero exit from `queue-claim.sh release` leaves labels half-changed:
 report its stderr and stop the loop (see "Pacing").
 
@@ -498,8 +507,9 @@ next one runs (#188, D6).
 - **Stop the loop** (schedule nothing, report why). One rule covers every
   stop: whenever this skill, or a reference it reads, says to stop the loop,
   for whatever reason, the loop ends here. The stops include:
-  - Step 0 exits 1: the stop file exists, the session id is missing, or the
-    budget is used up;
+  - Step 0 exits 1: the stop file exists, the session id is missing, the
+    budget is used up, or the escalation list is unreadable;
+  - a `failed` release caused by the unreadable escalation list (Step 5);
   - `queue-budget.sh idle` exits 1 (`<max-idle>` reached) or 2;
   - the arguments are invalid;
   - `queue-claim.sh` exits non-zero on a claim or a release, or Step 6 finds
