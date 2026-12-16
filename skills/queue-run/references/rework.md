@@ -115,6 +115,7 @@ review input since the cutoff, and release as escalated (R5).
 
 Addressed: <the <comments> URLs>
 Re-review: <VERDICT> <REVIEW_URL>, or "not posted: <ERROR>"
+Review threads: <replied> replied, <resolved> resolved, <open> open
 
 Fixed:
 - <sha>: <finding>
@@ -127,7 +128,10 @@ Follow-ups (out of scope, not blocking):
 - #<issue>: <finding>
 ```
 
-A heading with no entries says `none`. A `left (scope)` line counts as a
+`Review threads` is the THREADS line of the fix report (#430): the fix
+round answers every open thread of the review app, not only those of the
+input since the cutoff, and resolves a rejected one; a human reviewer's
+rejected thread stays open. A heading with no entries says `none`. A `left (scope)` line counts as a
 `left` finding in R5; a `followup` line never does. The marker line comes first: R3 of the
 next round finds the cutoff by it.
 
@@ -175,9 +179,10 @@ Then `queue-budget.sh worked` as in Step 5.
 
 ## Report line (Step 7)
 
-`queue: #<N> rework PR <url> [review: APPROVE] (fixed 3, rejected 1, left 0) (<summary>; review out <x>, fix out <y>) [budget 4/10]`
+`queue: #<N> rework PR <url> [review: APPROVE] (fixed 3, rejected 1, left 0; threads 4 replied, 4 resolved, 0 open) (<summary>; review out <x>, fix out <y>) [budget 4/10]`
 
-The counts are the `ROUND` lines. Other outcomes in the same place:
+The counts are the `ROUND` lines, the thread counts the THREADS line of the
+fix report. Other outcomes in the same place:
 `[review: BLOCKING, needs-human]`, `[review: HUMAN, needs-human]`,
 `[review: APPROVE, needs-human (left 1)]`,
 `[review: not posted (<reason>), needs-human]`. Without a fix round:

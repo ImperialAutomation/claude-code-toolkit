@@ -268,7 +268,17 @@ never the issue sub-agent's plan or report (#288, D1).
    `REVIEW_URL`; measure it into `-fix`. On `FIXED`, spawn the Reviewer again
    with the same inputs (the re-review), measured into `-review-2`. Exactly
    one fix round and one re-review, whatever the re-review says.
-3. Any other first review: no fix round. `HUMAN` wins over `BLOCKING` (D4):
+3. First review `APPROVE` with open review-app threads (#430): count them
+   with `~/.claude/bin/cmd-save.sh /tmp/<project>-queue-threads-<N>.json ~/.claude/bin/pr-review-threads.py list --repo <owner/name> --pr <pr>`,
+   the threads whose first comment's `author` ends in `[bot]` (`<pr>` the
+   `number` read above, `<owner/name>` the GitHub repository of `<repo>`;
+   the prompt names the exact review-app login). At least one:
+   spawn the **Fix round** with `<comments>` = the review's `REVIEW_URL` (the
+   thread round); measure it into `-fix`. On `FIXED`, a re-review (into
+   `-review-2`) only when it reports `OUTSIDE_THREADS: yes` or `TESTS: red`
+   (#430, D2); otherwise the `APPROVE` stays the final verdict. None, or a
+   failed list (exit 3): no thread round.
+4. Any other first review: no fix round. `HUMAN` wins over `BLOCKING` (D4):
    no fix round even when the review lists HIGH findings.
 
 While a sub-agent of this step runs, the "Sub-agent running" rule of
@@ -321,10 +331,12 @@ in the note.
 
 | Review outcome (Step 4c) | Release |
 |---|---|
-| First review `APPROVE` | `release <N> pr <url>` |
+| First review `APPROVE`, no thread round | `release <N> pr <url>` |
+| Thread round `FIXED`, no `left` finding, and no re-review or a re-review `APPROVE` | `release <N> pr <url>` |
+| Thread round `FIXED` with a `left` finding, or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
 | First review `HUMAN` (question, options and recommendation are in the review) | `release <N> pr <url> <note>` |
 | First review not posted | `release <N> pr <url> <note>`, the error in the note |
-| Fix round `ESCALATED`, `FAILED` or no report | `release <N> pr <url> <note>` |
+| Fix round (thread round included) `ESCALATED`, `FAILED` or no report | `release <N> pr <url> <note>` |
 | Re-review `APPROVE` and no `left` finding | `release <N> pr <url>` |
 | Re-review `BLOCKING`, `HUMAN` or not posted, or a `left` finding (`left (scope)` included) | `release <N> pr <url> <note>` |
 
@@ -385,17 +397,20 @@ An issue that reached a PR names its review outcome in brackets after the PR,
 and its phase costs after the total: `; review out <x>` and, after a fix
 round, `, fix out <y>` (the `out` of that phase's `summary`), or
 `review tokens: unknown` / `fix tokens: unknown` for a phase that did not
-measure.
+measure. After a fix round (thread round included) the brackets end with
+its thread counts (#430), from its THREADS line:
+`threads <replied> replied, <resolved> resolved, <open> open`.
 
 - `queue: #<N> -> PR <url> [review: APPROVE] (in 0.0k / cw 95k / cr 1.47M / out 15k, 4 agents; review out 4k) [budget 3/10]`
-- `queue: #<N> -> PR <url> [review: BLOCKING -> APPROVE after fix] (in 0.0k / cw 120k / cr 1.9M / out 21k, 6 agents; review out 4k, fix out 3k) [budget 3/10]`
+- `queue: #<N> -> PR <url> [review: APPROVE -> threads 3 replied, 3 resolved, 0 open] (in 0.0k / cw 110k / cr 1.7M / out 18k, 6 agents; review out 4k, fix out 3k) [budget 3/10]`
+- `queue: #<N> -> PR <url> [review: BLOCKING -> APPROVE after fix; threads 4 replied, 4 resolved, 0 open] (in 0.0k / cw 120k / cr 1.9M / out 21k, 6 agents; review out 4k, fix out 3k) [budget 3/10]`
 - the other outcomes in the same place: `[review: HUMAN]`,
   `[review: BLOCKING -> needs-human after fix]` (re-review `BLOCKING`),
   `[review: BLOCKING -> HUMAN after fix]`,
   `[review: BLOCKING -> not posted after fix (<reason>)]`,
   `[review: BLOCKING -> fix escalated]`, `[review: BLOCKING -> fix failed]`,
   `[review: not posted (<reason>)]`
-- a rework iteration (its variants are in `references/rework.md`): `queue: #<N> rework PR <url> [review: APPROVE] (fixed 3, rejected 1, left 0) (<summary>) [budget 4/10]`
+- a rework iteration (its variants are in `references/rework.md`): `queue: #<N> rework PR <url> [review: APPROVE] (fixed 3, rejected 1, left 0; threads 4 replied, 4 resolved, 0 open) (<summary>) [budget 4/10]`
 - `queue: #<N> escalated (needs-human) (<summary>) [budget 3/10]`
 - `queue: #<N> failed (first failure, back in queue) (<summary>) [budget 3/10]` or `(second failure, needs-human) (<summary>) [budget 3/10]`
 - `queue: idle (empty queue) [idle 2/16]` or `queue: idle (WIP limit <open>/<limit>) [idle 2/16]`
