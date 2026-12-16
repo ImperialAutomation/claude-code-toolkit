@@ -498,6 +498,70 @@ contains "has examples" 'git-commit.sh [options] --file /tmp/msg.txt' "$OUT"
 check "no internal notes" no "$([[ $OUT == *"Internal notes"* || $OUT == *"Read-only pre-commit cache"* ]] && echo yes || echo no)"
 check "no em-dash" no "$([[ $OUT == *—* ]] && echo yes || echo no)"
 
+# --- --allow-empty (#258) ---------------------------------------------------
+#
+# /decompose opens a tracking PR before any work exists, so its branch needs an
+# empty commit. These repos have nothing staged: newrepo's staged change is
+# unstaged again, so a commit only succeeds when --allow-empty reaches git.
+cleanrepo() { # name branch
+    local d
+    d=$(newrepo "$1" "$2")
+    git -C "$d" reset -q
+    echo "$d"
+}
+
+echo "== 39. nothing staged, no --allow-empty -> git refuses, no commit =="
+R=$(cleanrepo r39 feature)
+OUT=$(bash "$SCRIPT" --repo "$R" "chore: nothing to commit" 2>&1)
+RC=$?
+check "exit non-zero" nonzero "$([[ $RC -ne 0 ]] && echo nonzero || echo "zero($RC)")"
+check "no commit created" 1 "$(count_commits "$R")"
+
+echo "== 40. --allow-empty with message arguments -> empty commit =="
+R=$(cleanrepo r40 feature)
+OUT=$(bash "$SCRIPT" --repo "$R" --allow-empty "chore: open tracking PR" 2>&1)
+RC=$?
+check "exit zero" 0 "$RC"
+check "commit created" 2 "$(count_commits "$R")"
+check "commit is empty" "" "$(git -C "$R" diff --name-only HEAD~1 HEAD)"
+check "flag not in commit message" "chore: open tracking PR" "$(git -C "$R" log -1 --format='%B')"
+
+echo "== 41. --allow-empty with --file -> empty commit =="
+R=$(cleanrepo r41 feature)
+printf 'chore: via --file\n' > "$T/msg41.txt"
+OUT=$(bash "$SCRIPT" --repo "$R" --allow-empty --file "$T/msg41.txt" 2>&1)
+RC=$?
+check "exit zero" 0 "$RC"
+check "commit created" 2 "$(count_commits "$R")"
+
+echo "== 42. --allow-empty with --stdin -> empty commit =="
+R=$(cleanrepo r42 feature)
+OUT=$(printf 'chore: via stdin\n' | bash "$SCRIPT" --repo "$R" --stdin --allow-empty 2>&1)
+RC=$?
+check "exit zero" 0 "$RC"
+check "commit created" 2 "$(count_commits "$R")"
+
+echo "== 43. --allow-empty on a protected branch -> refused, no commit =="
+R=$(cleanrepo r43 main)
+protect_file "$R" main
+OUT=$(bash "$SCRIPT" --repo "$R" --allow-empty "chore: should be refused" 2>&1)
+RC=$?
+check "exit 1" 1 "$RC"
+check "no commit created" 1 "$(count_commits "$R")"
+contains "refusal names the branch" "protected branch 'main'" "$OUT"
+
+echo "== 44. --allow-protected --allow-empty on a protected branch -> commits =="
+R=$(cleanrepo r44 main)
+protect_file "$R" main
+OUT=$(bash "$SCRIPT" --repo "$R" --allow-protected --allow-empty "chore: allowed" 2>&1)
+RC=$?
+check "exit zero" 0 "$RC"
+check "commit created" 2 "$(count_commits "$R")"
+
+echo "== 45. --help documents --allow-empty =="
+OUT=$(bash "$SCRIPT" --help)
+contains "lists --allow-empty" "--allow-empty" "$OUT"
+
 echo
 echo "PASS=$PASS FAIL=$FAIL"
 [[ $FAIL -eq 0 ]]
