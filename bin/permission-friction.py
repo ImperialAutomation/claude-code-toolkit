@@ -104,6 +104,9 @@ REASON_HOOK_DENY_SED_EDIT = "denied by hook: sed -i used as a file editor"
 REASON_HOOK_DENY_SED_READ = "denied by hook: sed used as a file reader"
 REASON_HOOK_DENY_PYTHON_READ = "denied by hook: inline Python opens a file"
 REASON_HOOK_DENY_WAIT_LOOP = "denied by hook: until+sleep wait loop on a file"
+REASON_HOOK_DENY_GH_TEXT_SUBSTITUTION = (
+    "denied by hook: gh --body/--comment/--title with command substitution (use --body-file)"
+)
 REASON_HOOK_DENY_CD_CHAIN = "denied by hook: cd-prefixed chain (use env -C / git -C)"
 
 HOOK_DENY_REASONS = (
@@ -111,6 +114,7 @@ HOOK_DENY_REASONS = (
     REASON_HOOK_DENY_SED_READ,
     REASON_HOOK_DENY_PYTHON_READ,
     REASON_HOOK_DENY_WAIT_LOOP,
+    REASON_HOOK_DENY_GH_TEXT_SUBSTITUTION,
     REASON_HOOK_DENY_CD_CHAIN,
 )
 
@@ -234,6 +238,8 @@ def is_hook_denied(command):
         return REASON_HOOK_DENY_PYTHON_READ
     if _hook.command_has_until_sleep_wait_loop(command):
         return REASON_HOOK_DENY_WAIT_LOOP
+    if _hook.gh_text_substitution_kinds(command):
+        return REASON_HOOK_DENY_GH_TEXT_SUBSTITUTION
     # Last, matching main()'s own branch order: a command that is both a
     # cd-chain and, say, a sed read must report the sed deny, because that is
     # the message the hook emitted. Not the same check as REASON_CD_PREFIX
