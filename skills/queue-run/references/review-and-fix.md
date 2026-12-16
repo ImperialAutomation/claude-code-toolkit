@@ -158,6 +158,9 @@ PR's existing branch from its existing worktree; it never opens a PR.
 | `<worktree>`, `<branch>` | The PR's worktree and head branch (Step 4c: the `WORKTREE` of `PR_OPENED`; #300: the worktree on the PR's head branch, see `rework.md`) |
 | `<comments>` | One or more URLs of what to address, one per line: a review (`...#pullrequestreview-<id>`), a review comment (`...#discussion_r<id>`) or a PR/issue comment (`...#issuecomment-<id>`). Step 4c passes the `REVIEW_URL` of the `BLOCKING` review |
 
+`<toolkit-root>` in the prompt is not a placeholder: leave it as written. The
+prompt defines it, and the sub-agent resolves it.
+
 ### Prompt
 
 ```
@@ -210,7 +213,8 @@ number and letter picks on that card; `go` means fix what the card's
 "Still blocking" list names. Any other wording is the human's answer in
 free text. A finding that does not hold stays as it is, with the reason in
 your report. Change only what the findings need: no refactors, no scope
-change.
+change. Read the escalation list (see "Escalation" below) before the first
+fix; when it cannot be read, fix nothing and report FAILED with the path.
 
 Triage every finding that holds against the PR's scope first, as in
 "Out-of-scope findings" of

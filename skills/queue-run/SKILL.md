@@ -153,7 +153,9 @@ fallback wakeup). The spike on #188 confirmed that this sub-agent can run
 The report arrives in the completion notification. A sub-agent that ends
 without a report holding one of the three result blocks below is a failure.
 
-Prompt, with the placeholders filled in:
+Prompt, with the placeholders filled in. `<toolkit-root>` is not a
+placeholder: leave it as written; the prompt defines it and the sub-agent
+resolves it.
 
 ```
 You work GitHub issue #<N> (<title>) for the unattended queue runner in

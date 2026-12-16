@@ -644,7 +644,9 @@ and listed as a proposal.
 
 - **An escalation category.** Read the categories in
   `<toolkit-root>/docs/escalation-list.md` (`<toolkit-root>` as in Phase 3b, the
-  parent of `readlink -f ~/.claude/skills`). An artefact that falls
+  parent of `readlink -f ~/.claude/skills`; auto mode never asks for the path).
+  When the list cannot be read, apply nothing: every artefact is a proposal
+  with the reason `escalation list unreadable at <path>`. An artefact that falls
   in one is a question for a human, not for this run: a change to `rules/` or
   `claude-md/` (global behaviour), to an allowlist or approving hook (widening
   permissions), project names or paths headed for the public toolkit repo (leakage),
