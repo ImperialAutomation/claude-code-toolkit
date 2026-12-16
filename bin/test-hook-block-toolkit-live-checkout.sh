@@ -189,13 +189,28 @@ check 0 "no symlink: switch feature"              "$TK" "git switch feature" "$P
 check 0 "no symlink: gh pr checkout"              "$TK" "gh pr checkout 365" "$PLAIN_HOME"
 check 0 "no symlink: bisect start"                "$TK" "git bisect start" "$PLAIN_HOME"
 
-# An exported git redirect at an unrelated repository must not make the hook
-# describe that repository and let a checkout of the live one through.
+# An exported git redirect is judged the way the guarded command follows it.
+# Pointing at an unrelated repository, the command acts there, not on the live
+# checkout, even when run from inside it.
 REDIRECT=(GIT_DIR="$OTHER/.git" GIT_COMMON_DIR="$OTHER/.git" GIT_WORK_TREE="$OTHER")
-check 2 "redirect elsewhere: checkout -b"         "$TK" "git checkout -b x"
-check 2 "redirect elsewhere: switch feature"      "$TK" "git switch feature"
-check 2 "redirect elsewhere: bisect start"        "$TK" "git bisect start"
+check 0 "redirect elsewhere: checkout -b"         "$TK" "git checkout -b x"
+check 0 "redirect elsewhere: switch feature"      "$TK" "git switch feature"
+check 0 "redirect elsewhere: bisect start"        "$TK" "git bisect start"
+check 0 "redirect elsewhere: gh pr checkout"      "$TK" "gh pr checkout 365"
 check 0 "redirect elsewhere: worktree switch"     "$WT" "git switch feature"
+# Pointing at the live checkout, the command moves it from any directory.
+REDIRECT=(GIT_DIR="$TK/.git" GIT_WORK_TREE="$TK")
+check 2 "redirect at live: checkout -b"           "$OTHER" "git checkout -b x"
+check 2 "redirect at live: switch feature"        "$OTHER" "git switch feature"
+check 2 "redirect at live: bisect start"          "$OTHER" "git bisect start"
+check 0 "redirect at live: switch main"           "$OTHER" "git switch main"
+# GIT_DIR alone: HEAD moves in the live git directory, files land in the cwd.
+REDIRECT=(GIT_DIR="$TK/.git")
+check 2 "GIT_DIR at live: switch feature"         "$OTHER" "git switch feature"
+# Only the git directory elsewhere: git takes the cwd as the working tree and
+# would write the other repository's files into the live checkout.
+REDIRECT=(GIT_DIR="$OTHER/.git")
+check 2 "GIT_DIR elsewhere, cwd live: switch -c"  "$TK" "git switch -c x"
 REDIRECT=()
 
 # The hook must only ever judge, never act.
