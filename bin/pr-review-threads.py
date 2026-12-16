@@ -25,13 +25,23 @@ list: every unresolved review thread of the PR, outdated ones included, as
 one JSON list on stdout:
 
   [{"id": "PRRT_...", "path": "bin/x.sh", "line": 12, "original_line": 10,
-    "outdated": false,
-    "comments": [{"id": 123, "author": "login", "url": "...#discussion_r123",
-                  "body": "..."}]}]
+    "outdated": false, "app_thread": true,
+    "comments": [{"id": 123, "author": "login", "author_type": "Bot",
+                  "url": "...#discussion_r123", "body": "..."}]}]
 
   "id" is what reply --thread takes. A comment's "id" is the number in a
   `#discussion_r<id>` URL, so a review comment maps to its thread. "line" is
-  null on an outdated thread.
+  null on an outdated thread. "author" is the GraphQL login, which has no
+  `[bot]` suffix (REST shows a GitHub App as `<app-name>[bot]`, GraphQL as
+  `<app-name>`); "author_type" is its GraphQL `__typename` (`Bot` for a
+  GitHub App, `User` for a person).
+
+  "app_thread" (#430) is true when a GitHub App (the review app) opened the
+  thread and no human took part in it: its first comment is by a `Bot` and
+  every later one is by a `Bot` or is a queue-runner reply (starts with the
+  marker below). It is the one rule for a review-app thread: only such a
+  thread takes `reply --resolve rejected`; a thread a human wrote in stays
+  open for them.
 
 reply: one reply on the thread; its body always starts with the line
 `<!-- queue-runner -->`, so rework (R3 of skills/queue-run/references/
@@ -80,6 +90,8 @@ DEFAULT_TOKEN_SCRIPT = BIN_DIR / "gh-app-token.sh"
 
 # The marker every queue-runner comment starts with; rework.md R3 skips it.
 MARKER = "<!-- queue-runner -->"
+# GraphQL __typename of a GitHub App as comment author; its login has no [bot] suffix there.
+AUTHOR_TYPE_BOT = "Bot"
 
 OUTCOME_FIXED = "fixed"
 OUTCOME_REJECTED = "rejected"
@@ -118,7 +130,7 @@ query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {
         nodes {
           id isResolved isOutdated path line originalLine
           comments(first: %d) {
-            nodes { databaseId url body author { login } }
+            nodes { databaseId url body author { __typename login } }
           }
         }
       }
@@ -197,6 +209,14 @@ def graphql(run, stage, query, variables):
     return answer.get("data") or {}
 
 
+def is_app_thread(comments):
+    """True when a GitHub App opened the thread and only bots or queue-runner replies follow."""
+    if not comments or comments[0]["author_type"] != AUTHOR_TYPE_BOT:
+        return False
+    return all(c["author_type"] == AUTHOR_TYPE_BOT or (c["body"] or "").startswith(MARKER)
+               for c in comments[1:])
+
+
 def list_open_threads(run, repo, pr):
     """Every unresolved review thread of the PR, in the list shape of --help."""
     owner, name = repo.split("/", 1)
@@ -211,13 +231,15 @@ def list_open_threads(run, repo, pr):
         for node in page["nodes"]:
             if node.get("isResolved"):
                 continue
+            comments = [{"id": c.get("databaseId"),
+                         "author": (c.get("author") or {}).get("login"),
+                         "author_type": (c.get("author") or {}).get("__typename"),
+                         "url": c.get("url"), "body": c.get("body", "")}
+                        for c in node["comments"]["nodes"]]
             threads.append({
                 "id": node["id"], "path": node.get("path"), "line": node.get("line"),
                 "original_line": node.get("originalLine"), "outdated": bool(node.get("isOutdated")),
-                "comments": [{"id": c.get("databaseId"),
-                              "author": (c.get("author") or {}).get("login"),
-                              "url": c.get("url"), "body": c.get("body", "")}
-                             for c in node["comments"]["nodes"]],
+                "app_thread": is_app_thread(comments), "comments": comments,
             })
         info = page["pageInfo"]
         if not info.get("hasNextPage"):

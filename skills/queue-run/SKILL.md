@@ -270,9 +270,9 @@ never the issue sub-agent's plan or report (#288, D1).
    one fix round and one re-review, whatever the re-review says.
 3. First review `APPROVE` with open review-app threads (#430): count them
    with `~/.claude/bin/cmd-save.sh /tmp/<project>-queue-threads-<N>.json ~/.claude/bin/pr-review-threads.py list --repo <owner/name> --pr <pr>`,
-   the threads whose first comment's `author` ends in `[bot]` (`<pr>` the
-   `number` read above, `<owner/name>` the GitHub repository of `<repo>`;
-   the prompt names the exact review-app login). At least one:
+   the threads with `"app_thread": true` (`<pr>` the `number` read above,
+   `<owner/name>` the GitHub repository of `<repo>`; the script decides it
+   from the GraphQL author type, whose login has no `[bot]` suffix). At least one:
    spawn the **Fix round** with `<comments>` = the review's `REVIEW_URL` (the
    thread round); measure it into `-fix`. On `FIXED`, a re-review (into
    `-review-2`) only when it reports `OUTSIDE_THREADS: yes` or `TESTS: red`
@@ -332,13 +332,11 @@ in the note.
 | Review outcome (Step 4c) | Release |
 |---|---|
 | First review `APPROVE`, no thread round | `release <N> pr <url>` |
-| Thread round `FIXED`, no `left` finding, and no re-review or a re-review `APPROVE` | `release <N> pr <url>` |
-| Thread round `FIXED` with a `left` finding, or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
 | First review `HUMAN` (question, options and recommendation are in the review) | `release <N> pr <url> <note>` |
 | First review not posted | `release <N> pr <url> <note>`, the error in the note |
 | Fix round (thread round included) `ESCALATED`, `FAILED` or no report | `release <N> pr <url> <note>` |
-| Re-review `APPROVE` and no `left` finding | `release <N> pr <url>` |
-| Re-review `BLOCKING`, `HUMAN` or not posted, or a `left` finding (`left (scope)` included) | `release <N> pr <url> <note>` |
+| Fix round (thread round included) `FIXED` with a `left` finding (`left (scope)` included) or a failed thread reply (THREADS `failed` is not `none`), or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
+| Fix round (thread round included) `FIXED`, and a re-review `APPROVE` or none (a thread round without one, D2) | `release <N> pr <url>` |
 
 These releases also pass, before `release`, each run log option that has a
 value: `--review <V>` (first review: `APPROVE`, `BLOCKING`, `HUMAN`, or
@@ -410,6 +408,12 @@ its thread counts (#430), from its THREADS line:
   `[review: BLOCKING -> not posted after fix (<reason>)]`,
   `[review: BLOCKING -> fix escalated]`, `[review: BLOCKING -> fix failed]`,
   `[review: not posted (<reason>)]`
+- a thread round reads the same with `APPROVE` in front: with a re-review
+  `[review: APPROVE -> APPROVE after threads; threads 3 replied, 3 resolved, 0 open]`
+  (or `needs-human`, `HUMAN`, `not posted (<reason>)` `after threads`), and
+  on `ESCALATED`, `FAILED` or no report `[review: APPROVE -> threads escalated]` or
+  `[review: APPROVE -> threads failed]`; a `left` finding or failed reply adds
+  `, needs-human` after the counts
 - a rework iteration (its variants are in `references/rework.md`): `queue: #<N> rework PR <url> [review: APPROVE] (fixed 3, rejected 1, left 0; threads 4 replied, 4 resolved, 0 open) (<summary>) [budget 4/10]`
 - `queue: #<N> escalated (needs-human) (<summary>) [budget 3/10]`
 - `queue: #<N> failed (first failure, back in queue) (<summary>) [budget 3/10]` or `(second failure, needs-human) (<summary>) [budget 3/10]`

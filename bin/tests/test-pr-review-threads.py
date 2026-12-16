@@ -11,7 +11,7 @@ from fixtures; STUB_FAIL=list|reply|resolve makes that call fail like gh does
 on an HTTP error, STUB_GQL_ERROR=reply answers with a GraphQL "errors" list.
 
 Covers: list returns only unresolved threads (outdated included) over every
-page; each reply body starts with the queue-runner marker; the outcome texts;
+page, with each comment's author_type and the thread's app_thread (#430); each reply body starts with the queue-runner marker; the outcome texts;
 resolve for fixed, followup and rejected --resolve only; --app goes through the token script; usage errors
 send nothing; failures are a JSON result with exit 3.
 
@@ -107,20 +107,37 @@ TOKEN_SCRIPT.write_text(TOKEN_STUB)
 TOKEN_SCRIPT.chmod(0o755)
 
 
-def thread(tid, resolved=False, outdated=False, line=12, comment_id=101):
-    return {"id": tid, "isResolved": resolved, "isOutdated": outdated, "path": "bin/x.sh",
-            "line": None if outdated else line, "originalLine": line,
-            "comments": {"nodes": [{"databaseId": comment_id, "author": {"login": "review-app[bot]"},
-                                    "url": f"https://github.com/owner/repo/pull/42#discussion_r{comment_id}",
-                                    "body": "**Correctness**: off by one"}]}}
+# GraphQL shape, as GitHub answers it: a GitHub App is `__typename: Bot` with
+# its login WITHOUT the `[bot]` suffix REST shows (#430, seen live on PR #428).
+APP = {"__typename": "Bot", "login": "review-app"}
+HUMAN = {"__typename": "User", "login": "jan"}
 
+
+def comment(cid, author, body):
+    return {"databaseId": cid, "author": author, "body": body,
+            "url": f"https://github.com/owner/repo/pull/42#discussion_r{cid}"}
+
+
+def thread(tid, resolved=False, outdated=False, line=12, comment_id=101, later=()):
+    """A thread opened by the review app; `later` are (author, body) replies after it."""
+    nodes = [comment(comment_id, APP, "**Correctness**: off by one")]
+    nodes += [comment(comment_id * 10 + i, a, b) for i, (a, b) in enumerate(later, 1)]
+    return {"id": tid, "isResolved": resolved, "isOutdated": outdated, "path": "bin/x.sh",
+            "line": None if outdated else line, "originalLine": line, "comments": {"nodes": nodes}}
+
+
+human_opened = thread("PRRT_human", comment_id=106)
+human_opened["comments"]["nodes"][0]["author"] = HUMAN
 
 # Two pages: the stub answers cursor "1" with the second one.
 PAGES = [
     {"pageInfo": {"hasNextPage": True, "endCursor": "1"},
      "nodes": [thread("PRRT_open", comment_id=101), thread("PRRT_done", resolved=True, comment_id=102)]},
     {"pageInfo": {"hasNextPage": False, "endCursor": None},
-     "nodes": [thread("PRRT_old", outdated=True, comment_id=103)]},
+     "nodes": [thread("PRRT_old", outdated=True, comment_id=103),
+               thread("PRRT_ours", comment_id=104, later=[(HUMAN, f"{MARKER}\nleft: see decision card")]),
+               thread("PRRT_mixed", comment_id=105, later=[(HUMAN, "I disagree, this does hold")]),
+               human_opened]},
 ]
 (STUB / "pages.json").write_text(json.dumps(PAGES))
 
@@ -164,7 +181,7 @@ r, out = run("list", "--repo", "owner/repo", "--pr", "42")
 ids = [t["id"] for t in out] if isinstance(out, list) else []
 check("list: exit 0", r.returncode == 0)
 check("list: only unresolved threads, outdated included, over both pages",
-      ids == ["PRRT_open", "PRRT_old"])
+      ids == ["PRRT_open", "PRRT_old", "PRRT_ours", "PRRT_mixed", "PRRT_human"])
 check("list: both pages were read (second with the first page's cursor)",
       [c["input"]["variables"].get("cursor") for c in of_kind("list")] == [None, "1"])
 check("list: owner, name and PR number are the query variables",
@@ -175,10 +192,20 @@ check("list: a thread carries path, line, outdated and its comments with ids and
       first.get("path") == "bin/x.sh" and first.get("line") == 12 and first.get("outdated") is False
       and first.get("comments", [{}])[0].get("id") == 101
       and first["comments"][0].get("url", "").endswith("#discussion_r101")
-      and first["comments"][0].get("author") == "review-app[bot]")
+      and first["comments"][0].get("author") == "review-app")
+check("list: a comment carries its author's GraphQL __typename as author_type",
+      first.get("comments", [{}])[0].get("author_type") == "Bot")
 check("list: an outdated thread has line null and outdated true",
-      len(out or []) == 2 and out[1]["line"] is None and out[1]["outdated"] is True
+      len(out or []) >= 2 and out[1]["line"] is None and out[1]["outdated"] is True
       and out[1]["original_line"] == 12)
+app = {t["id"]: t.get("app_thread") for t in out or []}
+check("list (#430): a thread the review app (Bot, login without [bot]) opened is an app_thread",
+      app.get("PRRT_open") is True and app.get("PRRT_old") is True)
+check("list (#430): a queue-runner reply (marker) by a user keeps it an app_thread",
+      app.get("PRRT_ours") is True)
+check("list (#430): a human reply without the marker makes it no app_thread",
+      app.get("PRRT_mixed") is False)
+check("list (#430): a thread a human opened is no app_thread", app.get("PRRT_human") is False)
 check("list: no mutation sent", of_kind("reply") == [] and of_kind("resolve") == [])
 check("list without --app runs gh as the user (no token script)",
       not (STUB / "token.log").exists() and all(c["gh_token"] is None for c in calls()))
