@@ -3034,7 +3034,7 @@ check(
     "gh-text: seen inside gh-app-token.sh",
     hook.gh_text_substitution_kinds(
         '~/.claude/bin/gh-app-token.sh --repo o/r -- gh pr comment 1 --body "$(cat f)"'
-    ) == {hook.GH_TEXT_BODY},
+    ) == {hook.GH_TEXT_BODY, hook.GH_TEXT_KEEP_WRAPPER},
 )
 check(
     "gh-text: seen inside cmd-save.sh",
@@ -3107,6 +3107,7 @@ for unchanged in (
     "gh issue comment 1 --body 'unterminated",
     'gh pr checkout 12 -b "$(git branch --show-current)-review"',
     'gh issue develop 5 -b "$(git rev-parse --abbrev-ref HEAD)"',
+    'gh issue develop -c "$(cat n)"',
     'gh pr view -c "$(git branch --show-current)"',
     'gh issue view -c "$(cat n)"',
     'gh pr review -c "$(cat n)"',
@@ -3175,6 +3176,27 @@ check(
     in (run_hook(
         '~/.claude/bin/gh-app-token.sh --repo o/r -- gh pr comment 1 --body "$(cat f)"'
     )[1] or ""),
+)
+approved, reason, _ = run_hook(
+    '~/.claude/bin/gh-app-token.sh --repo o/r -- gh pr close 5 -c "$(cat f)"'
+)
+check(
+    "gh-text: split hint inside gh-app-token.sh keeps the wrapper",
+    not approved
+    and reason is not None
+    and "gh pr close N" in reason
+    and "Keep the wrapper" in reason,
+)
+check(
+    "gh-text: hint outside gh-app-token.sh does not mention the wrapper",
+    "Keep the wrapper" not in (run_hook(GH_SUB_PR_CLOSE)[1] or ""),
+)
+check(
+    "gh-text: cmd-save.sh (bare equivalent) gets no keep-wrapper hint",
+    hook.GH_TEXT_KEEP_WRAPPER
+    not in hook.gh_text_substitution_kinds(
+        '~/.claude/bin/cmd-save.sh /tmp/o.txt gh issue comment 1 --body "$(cat f)"'
+    ),
 )
 check(
     "gh-text: denied in a cd chain with the gh hint",

@@ -1499,6 +1499,9 @@ def command_has_cd_prefix_chain(command):
 GH_TEXT_BODY = "body"
 GH_TEXT_TITLE = "title"
 GH_TEXT_CLOSE_COMMENT = "close-comment"
+# Not a flag: the gh command runs inside a wrapper whose inner command, run
+# bare, acts as another identity (gh-app-token.sh), so the hint keeps it.
+GH_TEXT_KEEP_WRAPPER = "keep-wrapper"
 
 GH_TEXT_COMMAND_GROUPS = frozenset({"issue", "pr"})
 # Subcommands whose --comment has no file form (no --comment-file, no
@@ -1506,23 +1509,19 @@ GH_TEXT_COMMAND_GROUPS = frozenset({"issue", "pr"})
 GH_SPLIT_COMMENT_SUBCOMMANDS = frozenset({"close", "reopen"})
 GH_BODY_FLAGS = frozenset({"--body", "-b"})
 GH_COMMENT_FLAGS = frozenset({"--comment", "-c"})
-GH_TITLE_FLAGS = frozenset({"--title", "-t"})
-# Long spellings of a title flag on one subcommand only (`gh pr merge -t` is
-# --subject).
-GH_EXTRA_TITLE_FLAGS = {
-    "merge": frozenset({"--subject"}),
-}
+# `gh pr merge -t` is --subject.
+GH_TITLE_FLAGS = frozenset({"--title", "-t", "--subject"})
 # Group-level flag of `gh issue|pr` that takes a value and may stand before
 # the subcommand (`gh pr -R o/r close 1`).
 GH_REPO_FLAGS = frozenset({"--repo", "-R"})
 # Subcommands where a text flag's spelling means something else: a branch or
 # base (`gh pr checkout -b`, `gh issue develop -b`), a boolean (`gh issue|pr
-# view -c` is --comments, `gh pr status -c` is --conflict-status, `gh pr review
+# view -c` is --comments, `gh issue develop -c` is --checkout, `gh pr status -c` is --conflict-status, `gh pr review
 # -c/--comment` picks the review type) or a Go template (`-t` is --template on
 # list, view, status and checks).
 GH_NON_TEXT_FLAGS = {
     "checkout": frozenset({"-b"}),
-    "develop": frozenset({"-b"}),
+    "develop": frozenset({"-b", "-c"}),
     "view": frozenset({"-c", "-t"}),
     "list": frozenset({"-t"}),
     "status": frozenset({"-c", "-t"}),
@@ -1599,7 +1598,6 @@ def _gh_segment_substitution_kinds(command):
     subcommand = _gh_subcommand(command[2:])
     splits_comment = subcommand in GH_SPLIT_COMMENT_SUBCOMMANDS
     non_text_flags = GH_NON_TEXT_FLAGS.get(subcommand, frozenset())
-    title_flags = GH_TITLE_FLAGS | GH_EXTRA_TITLE_FLAGS.get(subcommand, frozenset())
     kinds = set()
     for flag, value in _gh_flag_values(command[2:]):
         # Not has_command_substitution: its bare-"$" clause is for segment
@@ -1610,7 +1608,7 @@ def _gh_segment_substitution_kinds(command):
             kinds.add(GH_TEXT_CLOSE_COMMENT)
         elif flag in GH_BODY_FLAGS or flag in GH_COMMENT_FLAGS:
             kinds.add(GH_TEXT_BODY)
-        elif flag in title_flags:
+        elif flag in GH_TITLE_FLAGS:
             kinds.add(GH_TEXT_TITLE)
     return kinds
 
@@ -1632,9 +1630,21 @@ def gh_text_substitution_kinds(command):
     kinds = set()
     for tokens in segments:
         unwrapped = _unwrap_command(tokens)
-        if unwrapped:
-            kinds |= _gh_segment_substitution_kinds(unwrapped)
+        segment_kinds = _gh_segment_substitution_kinds(unwrapped) if unwrapped else set()
+        if segment_kinds and _names_identity_wrapper(tokens):
+            segment_kinds.add(GH_TEXT_KEEP_WRAPPER)
+        kinds |= segment_kinds
     return kinds
+
+
+def _names_identity_wrapper(tokens):
+    """True when a segment runs its command through a wrapper whose inner
+    command, run bare, acts as another identity (bare_equivalent False)."""
+    return any(
+        not COMMAND_RUNNING_WRAPPERS[name].bare_equivalent
+        for name in map(command_running_wrapper, tokens)
+        if name
+    )
 
 
 GH_TEXT_HINTS = {
@@ -1650,6 +1660,11 @@ GH_TEXT_HINTS = {
         "Write the text with the Write tool to /tmp/<project>-<purpose>-<nr>.md "
         "and pass it with `--body-file <file>` instead of --body/-b/--comment."
     ),
+    GH_TEXT_KEEP_WRAPPER: (
+        "Keep the wrapper on every command above (`gh-app-token.sh --repo "
+        "<owner/repo> -- gh ...`): run bare, gh acts as the user's own GitHub "
+        "account instead of the app."
+    ),
     GH_TEXT_TITLE: (
         "Write the title as literal text (`--title \"fix: x\"`), without `$(...)` "
         "or backticks."
@@ -1661,7 +1676,9 @@ def gh_text_substitution_reason(kinds):
     """The deny message for the GH_TEXT_* `kinds` found in a command."""
     hints = " ".join(
         GH_TEXT_HINTS[kind]
-        for kind in (GH_TEXT_CLOSE_COMMENT, GH_TEXT_BODY, GH_TEXT_TITLE)
+        for kind in (
+            GH_TEXT_CLOSE_COMMENT, GH_TEXT_BODY, GH_TEXT_TITLE, GH_TEXT_KEEP_WRAPPER
+        )
         if kind in kinds
     )
     return (
