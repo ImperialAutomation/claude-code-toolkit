@@ -38,7 +38,7 @@
 #   1    at least one script failed
 #   2    usage error, a named script does not exist, a PREREQS tool is
 #        missing, --repo or a test path is not a checkout of this
-#        repository, or the git environment cannot be cleared for that check
+#        repository, or the git environment cannot be cleared
 
 set -uo pipefail
 
@@ -50,10 +50,6 @@ SELF_REPO_DIR=$(dirname "$SELF_BIN_DIR")
 
 # shellcheck source=bin/lib/git-env.sh
 . "$SELF_BIN_DIR/lib/git-env.sh"
-
-# An exported GIT_DIR or GIT_WORK_TREE would send the tests' fixture git calls
-# into that repository. The admission check below clears the full set itself.
-unset GIT_DIR GIT_WORK_TREE
 
 # Exit status of a command substitution whose git_env_isolate failed, told
 # apart from the status of the git call it guards.
@@ -102,6 +98,15 @@ for tool in "${PREREQS[@]}"; do
     command -v "$tool" >/dev/null 2>&1 || { echo "required tool not on PATH: $tool" >&2; exit 2; }
 done
 
+# An exported GIT_DIR, GIT_COMMON_DIR, GIT_INDEX_FILE or the like would send the
+# tests' fixture git calls into that repository or index (from a pre-commit
+# hook: the outer commit's). The tests run without the whole redirect set, but
+# keep the caller's GIT_CONFIG_*: those change settings, not the repository.
+git_env_isolate --keep-config || {
+    echo "cannot clear the git environment: git rev-parse --local-env-vars failed or a git variable is readonly" >&2
+    exit 2
+}
+
 # The physical top levels of the worktrees git has registered for the
 # repository this script lives in (the main one and its linked ones), read
 # once by load_self_trees. A directory merely pointing at this repository's
@@ -110,7 +115,8 @@ done
 # The git calls of this check run with the git environment cleared, each in its
 # own subshell: an exported GIT_DIR, GIT_COMMON_DIR or the like would make git
 # describe that repository instead of the directory it is asked about (#338).
-# The tests themselves run with only GIT_DIR and GIT_WORK_TREE cleared (above).
+# The environment the tests get still holds the caller's GIT_CONFIG_* (above),
+# which this check clears as well.
 SELF_TREES=()
 SELF_TREES_LOADED=false
 load_self_trees() {
