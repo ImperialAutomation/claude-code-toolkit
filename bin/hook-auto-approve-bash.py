@@ -25,14 +25,16 @@ CLAUDE_HOME = os.path.expanduser("~/.claude")
 CLAUDE_BIN = os.path.join(CLAUDE_HOME, "bin")
 
 # Commands already unconditionally allowed standalone in settings.json,
-# plus echo/sleep/test/true for harmless chain glue.
+# plus echo/sleep/test/true for harmless chain glue. Never `source`, `.` or
+# xdg-open: each runs code chosen by its argument (a shell file, a .desktop
+# file's Exec= line), and none was ever used as a command (#133).
 ALLOWLIST = {
     "gh", "git", "npm", "npx", "docker",
     "cat", "grep", "find", "head", "tail", "ls",
     "wc", "sort", "echo", "printf", "mkdir", "cp",
     "mv", "chmod", "tee", "python", "ruff", "uv",
     "mypy", "pytest", "alembic",
-    "source", "xdg-open", "markitdown", "sleep", "test", "true",
+    "markitdown", "sleep", "test", "true",
 }
 
 # Bare "&" can never actually reach this set as its own token since & was

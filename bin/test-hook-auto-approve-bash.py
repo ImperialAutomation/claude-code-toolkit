@@ -1637,6 +1637,27 @@ check(
     not hook.is_command_safe("env -C /etc cat passwd"),
 )
 
+
+# --- source, `.` and xdg-open run code chosen by their argument (#133) ---
+# `source <file>` executes any shell file in the current shell, and xdg-open
+# hands a file to its handler (a .desktop file carries its own Exec= line).
+# None of them may be approved, alone or as part of a chain, behind env -C or
+# behind an env prefix. No decision either: no deny, the normal prompt decides.
+for command in (
+    "source /tmp/evil.sh",
+    "xdg-open /tmp/x.desktop",
+    ". /tmp/evil.sh",
+    "source /tmp/evil.sh; git status",
+    "git status && xdg-open /tmp/x.desktop",
+    ". /tmp/evil.sh && git status",
+    f"env -C {PROJECT_DIR} source /tmp/evil.sh",
+    f"env -C {PROJECT_DIR} xdg-open /tmp/x.desktop",
+    "FOO=1 source /tmp/evil.sh",
+    "FOO=1 xdg-open /tmp/x.desktop",
+):
+    check(f"code-loading: `{command}` is not approved", not hook.is_command_safe(command))
+    check(f"code-loading: `{command}` gets no decision (prompt)", hook_decision(command) is None)
+
 check(
     "env-C: the home directory is not inside ~/Projects",
     not hook.is_command_safe("env -C ~ git status"),
