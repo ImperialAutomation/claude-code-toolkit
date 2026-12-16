@@ -174,7 +174,7 @@ End with `/retro <N>` (Skill tool, skill `retro`): its project docs are committe
 
 Every auto run, whoever started it and whatever the labels on `<N>`, checks each decision point before adopting it.
 
-**Read the list first.** The categories live in `<toolkit-root>/docs/escalation-list.md` (the single source; read it there, it is not repeated here). The skill runs in a project repo, so a bare `docs/` path does not resolve: `<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`. Read the list before the first decision point. When it cannot be read (no symlink, no file, a Read error), the run stops there: it adopts no decision, writes nothing (no issue body, label or comment), runs no retro and ends with `Stopped: escalation list unreadable at <path>`. A check on the `(HIL)` rule alone is not an escalation check.
+**Read the list first.** The categories live in `<toolkit-root>/docs/escalation-list.md` (the single source; read it there, it is not repeated here). The skill runs in a project repo, so a bare `docs/` path does not resolve: `<toolkit-root>` is what `~/.claude/bin/toolkit-root.sh` prints (the parent directory of the resolved `~/.claude/skills` symlink; the wrapper runs without a prompt). Read the list before the first decision point. When it cannot be read (`toolkit-root.sh` fails, no symlink, no file, a Read error), the run stops there: it adopts no decision, writes nothing (no issue body, label or comment), runs no retro and ends with `Stopped: escalation list unreadable at <path>`. A check on the `(HIL)` rule alone is not an escalation check.
 
 The run escalates when:
 

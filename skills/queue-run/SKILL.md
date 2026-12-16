@@ -18,7 +18,7 @@ unless the issue hits the escalation list. Repeat it with `/loop`, self-paced:
 
 The labels and the escalation categories are described in
 `<toolkit-root>/docs/escalation-list.md` (the single source), where
-`<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`: the
+`<toolkit-root>` is what `~/.claude/bin/toolkit-root.sh` prints: the
 skill runs in a project repo, where a bare `docs/` path does not resolve. This
 skill only detects an escalation; `/refine` and the escalation hook raise it.
 
@@ -209,7 +209,7 @@ section. It never creates a toolkit issue or a `retro-*` PR.
 
 Escalation during implement:
 - The categories are in `<toolkit-root>/docs/escalation-list.md`, where
-  `<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`
+  `<toolkit-root>` is what `~/.claude/bin/toolkit-root.sh` prints
   (a bare `docs/` path resolves against the project, not the toolkit). Read
   it before the first decision; when it cannot be read, decide nothing, stop
   and report FAILED with `ERROR: escalation list unreadable at <path>`.

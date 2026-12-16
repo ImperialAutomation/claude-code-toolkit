@@ -144,7 +144,7 @@ If no issue is found or the issue has no AC: mark the gate SKIP.
 
 ## Phase 7: Escalation Detection
 
-The categories are in `<toolkit-root>/docs/escalation-list.md`, where `<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills` (a bare `docs/` path resolves against the project under review, not the toolkit). Read it before judging category 5. When it cannot be read, record a hit with category `scope`, file `-` and reason `escalation list unreadable at <path>`, so the review fails closed to `HUMAN`.
+The categories are in `<toolkit-root>/docs/escalation-list.md`, where `<toolkit-root>` is what `~/.claude/bin/toolkit-root.sh` prints (a bare `docs/` path resolves against the project under review, not the toolkit). Read it before judging category 5. When it cannot be read, record a hit with category `scope`, file `-` and reason `escalation list unreadable at <path>`, so the review fails closed to `HUMAN`.
 
 1. **Categories 1 to 4** come from the script, run on the checked-out tree:
    ```bash
