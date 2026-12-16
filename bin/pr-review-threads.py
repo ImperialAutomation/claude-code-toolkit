@@ -7,7 +7,7 @@ moved to a follow-up issue (#379).
 Usage:
   pr-review-threads.py list  --repo <owner/name> --pr <N> [--app]
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] fixed <sha>
-  pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] rejected <reason>
+  pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] [--resolve] rejected <reason>
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] left
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] followup <#N|issue url>
 
@@ -15,6 +15,11 @@ Usage:
             (gh-app-token.sh; PR_THREADS_TOKEN_SCRIPT overrides the path),
             so the call shows as `<app-name>[bot]`; without it gh runs as the
             logged-in user
+  --resolve only with rejected: resolve the thread after the reply (#430,
+            D1). For a thread the review app opened: nobody else settles it,
+            and the reason stays readable in the resolved thread. Never on a
+            human reviewer's thread, which stays open for them. Any other
+            outcome with --resolve is a usage error
 
 list: every unresolved review thread of the PR, outdated ones included, as
 one JSON list on stdout:
@@ -33,13 +38,15 @@ reply: one reply on the thread; its body always starts with the line
 rework.md) never reads it as review input. The outcome fixes the text:
 
   fixed <sha>        "fixed in <sha>", then the thread is resolved
-  rejected <reason>  "rejected: <reason>", the thread stays open
+  rejected <reason>  "rejected: <reason>", the thread stays open; with
+                     --resolve it is resolved after the reply
   left               "left: see decision card", the thread stays open
   followup <#N|url>  "followup: out of scope for this PR, tracked in <#N|url>",
                      then the thread is resolved (#379): the follow-up issue
                      owns the finding now, not the PR. Only an outcome that
-                     ends the PR's part resolves (fixed, followup); rejected
-                     and left wait for a human, so they stay open
+                     ends the PR's part resolves (fixed, followup, and
+                     rejected --resolve); left and a plain rejected wait for a
+                     human, so they stay open
 
   Result on stdout:
     {"status": "replied", "thread": "...", "outcome": "fixed",
@@ -50,9 +57,11 @@ A GitHub failure prints {"status": "failed", "stage": "list|reply|resolve",
 the reply is on the thread but the resolve failed).
 
 Exit codes:
-  0  listed, or replied (and resolved for fixed and followup)
+  0  listed, or replied (and resolved for fixed, followup and
+     rejected --resolve)
   2  usage error (unknown outcome, sha not hex, empty reason, followup
-     without an issue, bad --repo or --pr); nothing was sent, stderr says why
+     without an issue, --resolve on an outcome other than rejected, bad
+     --repo or --pr); nothing was sent, stderr says why
   3  a gh or GitHub GraphQL error; see the JSON result
 """
 
@@ -79,6 +88,8 @@ OUTCOME_FOLLOWUP = "followup"
 OUTCOMES = (OUTCOME_FIXED, OUTCOME_REJECTED, OUTCOME_LEFT, OUTCOME_FOLLOWUP)
 # After these the PR no longer owns the finding, so the thread is resolved.
 RESOLVING_OUTCOMES = (OUTCOME_FIXED, OUTCOME_FOLLOWUP)
+# --resolve opts in to resolving after these (#430, D1: a rejected thread of the review app).
+OPT_IN_RESOLVING_OUTCOMES = (OUTCOME_REJECTED,)
 LEFT_TEXT = "left: see decision card"
 FOLLOWUP_PREFIX = "followup: out of scope for this PR, tracked in"
 # A follow-up issue: "#123" or its GitHub issue URL.
@@ -285,6 +296,8 @@ def main(argv=None):
     p_reply.add_argument("--repo", required=True, type=repo_arg)
     p_reply.add_argument("--thread", required=True)
     p_reply.add_argument("--app", action="store_true")
+    p_reply.add_argument("--resolve", action="store_true",
+                         help="resolve after the reply; only with rejected")
     p_reply.add_argument("outcome", choices=OUTCOMES)
     p_reply.add_argument("value", nargs="*", help="the sha (fixed), the reason (rejected) or the issue (followup)")
     args = parser.parse_args(argv)
@@ -296,8 +309,12 @@ def main(argv=None):
             return EXIT_OK
         if not args.thread.strip():
             raise Usage("--thread must not be empty")
+        if args.resolve and args.outcome not in OPT_IN_RESOLVING_OUTCOMES:
+            raise Usage(f"--resolve only goes with {', '.join(OPT_IN_RESOLVING_OUTCOMES)}, "
+                        f"not {args.outcome}")
         text = outcome_text(args.outcome, " ".join(args.value))
-        result = reply(run, args.thread, text, resolve=args.outcome in RESOLVING_OUTCOMES)
+        resolve = args.outcome in RESOLVING_OUTCOMES or args.resolve
+        result = reply(run, args.thread, text, resolve=resolve)
     except Usage as exc:
         print(f"pr-review-threads: {exc}", file=sys.stderr)
         return EXIT_USAGE

@@ -12,7 +12,7 @@ on an HTTP error, STUB_GQL_ERROR=reply answers with a GraphQL "errors" list.
 
 Covers: list returns only unresolved threads (outdated included) over every
 page; each reply body starts with the queue-runner marker; the outcome texts;
-resolve only for fixed; --app goes through the token script; usage errors
+resolve for fixed, followup and rejected --resolve only; --app goes through the token script; usage errors
 send nothing; failures are a JSON result with exit 3.
 
 When adding a case, check it actually constrains the script: break the rule
@@ -218,6 +218,17 @@ check("rejected: exit 0, reply with the marker and the reason",
 check("rejected: the thread stays open (no resolve)", of_kind("resolve") == [])
 check("rejected: the result says not resolved", out and out.get("resolved") is False)
 
+r, out = run(*REPLY, "--resolve", "rejected", "by", "design")
+replies, resolves = of_kind("reply"), of_kind("resolve")
+body = replies[0]["input"]["variables"]["body"] if replies else ""
+check("rejected --resolve (#430, D1): reply with the marker and the reason",
+      r.returncode == 0 and body == f"{MARKER}\nrejected: by design")
+check("rejected --resolve: the thread is resolved, after the reply",
+      len(resolves) == 1 and resolves[0]["input"]["variables"]["thread"] == "PRRT_open"
+      and calls().index(replies[0]) < calls().index(resolves[0]))
+check("rejected --resolve: the result says resolved", out and out.get("resolved") is True
+      and out.get("outcome") == "rejected")
+
 r, out = run(*REPLY, "left")
 replies = of_kind("reply")
 body = replies[0]["input"]["variables"]["body"] if replies else ""
@@ -264,6 +275,9 @@ for name, args in [("fixed without sha", [*REPLY, "fixed"]),
                    ("followup without issue", [*REPLY, "followup"]),
                    ("followup with a bare number", [*REPLY, "followup", "123"]),
                    ("followup with a PR url", [*REPLY, "followup", "https://github.com/owner/repo/pull/5"]),
+                   ("--resolve on fixed", [*REPLY, "--resolve", "fixed", "abc1234"]),
+                   ("--resolve on left", [*REPLY, "--resolve", "left"]),
+                   ("--resolve on followup", [*REPLY, "--resolve", "followup", "#123"]),
                    ("empty thread", ["reply", "--repo", "owner/repo", "--thread", " ", "left"]),
                    ("bad --repo", ["list", "--repo", "repo", "--pr", "42"]),
                    ("bad --pr", ["list", "--repo", "owner/repo", "--pr", "0"]),
@@ -297,6 +311,7 @@ check("--help exits 0", r.returncode == 0)
 check("--help documents the marker, the outcomes and the exit codes",
       MARKER in r.stdout and "fixed in <sha>" in r.stdout and "left: see decision card" in r.stdout
       and "Exit codes" in r.stdout)
+check("--help documents --resolve for rejected", "--resolve" in r.stdout)
 
 tmp.cleanup()
 
