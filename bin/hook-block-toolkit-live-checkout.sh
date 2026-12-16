@@ -61,6 +61,12 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 # Cheap prefilter: most commands never mention a verb that moves HEAD.
 echo "$COMMAND" | grep -qE '(checkout|switch|bisect|\<co\>)' || exit 0
 
+# An exported GIT_DIR, GIT_COMMON_DIR or the like would make the git calls
+# below describe that repository, and the live checkout would pass unjudged
+# (#372). When it cannot be cleared, git itself is broken: the lib's calls fail
+# too, nothing counts as live, and the command it guards cannot run either.
+git_env_isolate || true
+
 LIVE_ROOT=$(live_checkout_root)
 [ -z "$LIVE_ROOT" ] && exit 0
 

@@ -94,6 +94,12 @@ fi
 
 # Everything is judged against the repository the caller is standing in. Without
 # one there is no worktree list to search and no sane default to fall back to.
+# An exported GIT_DIR, GIT_COMMON_DIR or the like would make every git call
+# below describe that repository instead (#372), so they are cleared first.
+if ! git_env_isolate; then
+    echo "git-resolve-worktree.sh: cannot clear the git environment" >&2
+    exit 1
+fi
 CURRENT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
 if [[ -z "$CURRENT_ROOT" ]]; then
     echo "git-resolve-worktree.sh: not inside a git repository" >&2

@@ -114,6 +114,10 @@ if [ -n "$REPO_DIR" ]; then
     cd "$REPO_DIR" || { echo "Error: cannot cd into repo '$REPO_DIR'" >&2; exit 1; }
 fi
 
+# An exported GIT_DIR, GIT_COMMON_DIR or the like would make every git call
+# below describe (and clean up) that repository instead (#372).
+git_env_isolate || { echo "Error: cannot clear the git environment" >&2; exit 1; }
+
 FEATURE_BRANCH="${POSITIONAL[0]:-$(git_filtered branch --show-current)}"
 BASE_BRANCH="${POSITIONAL[1]:-}"
 

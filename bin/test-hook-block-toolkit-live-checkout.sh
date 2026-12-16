@@ -43,11 +43,13 @@ mkdir -p "$PLAIN_HOME/.claude/bin"
 
 fail=0
 LAST_STDERR=""
+# Extra environment for the hook, as VAR=value words; empty by default.
+REDIRECT=()
 check() { # want_exit description cwd command [home]
   local want=$1 desc=$2 cwd=$3 cmd=$4 home=${5:-$LIVE_HOME} got
   LAST_STDERR=$(printf '{"cwd":%s,"tool_input":{"command":%s}}' \
       "$(printf '%s' "$cwd" | jq -Rs .)" "$(printf '%s' "$cmd" | jq -Rs .)" \
-    | (cd "$BASE" && HOME="$home" "$HOOK") 2>&1 >/dev/null)
+    | (cd "$BASE" && env ${REDIRECT[@]+"${REDIRECT[@]}"} HOME="$home" "$HOOK") 2>&1 >/dev/null)
   got=$?
   if [ "$got" = "$want" ]; then
     echo "ok   ($got) $desc"
@@ -186,6 +188,15 @@ check 0 "no symlink: checkout -b"                 "$TK" "git checkout -b x" "$PL
 check 0 "no symlink: switch feature"              "$TK" "git switch feature" "$PLAIN_HOME"
 check 0 "no symlink: gh pr checkout"              "$TK" "gh pr checkout 365" "$PLAIN_HOME"
 check 0 "no symlink: bisect start"                "$TK" "git bisect start" "$PLAIN_HOME"
+
+# An exported git redirect at an unrelated repository must not make the hook
+# describe that repository and let a checkout of the live one through.
+REDIRECT=(GIT_DIR="$OTHER/.git" GIT_COMMON_DIR="$OTHER/.git" GIT_WORK_TREE="$OTHER")
+check 2 "redirect elsewhere: checkout -b"         "$TK" "git checkout -b x"
+check 2 "redirect elsewhere: switch feature"      "$TK" "git switch feature"
+check 2 "redirect elsewhere: bisect start"        "$TK" "git bisect start"
+check 0 "redirect elsewhere: worktree switch"     "$WT" "git switch feature"
+REDIRECT=()
 
 # The hook must only ever judge, never act.
 if [ "$(git -C "$TK" branch --show-current)" = main ]; then

@@ -140,6 +140,19 @@ echo "== 3c. failed --issue detection falls back to the caller's tree =="
 # all. Failing here strands the caller with no path, and whatever picks up the
 # pieces is guessing, which is what this script exists to prevent.
 check "unmatched --issue yields the caller's tree" "$MAIN" "$(run "$MAIN" --issue 4242)"
+
+echo "== git redirect at another repository =="
+# An exported GIT_DIR/GIT_COMMON_DIR/GIT_WORK_TREE must not make the script
+# describe that repository instead of the one the caller stands in (#372).
+redirected() { # cwd [args...]
+    local cwd="$1"; shift
+    (cd "$cwd" && GIT_DIR="$OTHER/.git" GIT_COMMON_DIR="$OTHER/.git" GIT_WORK_TREE="$OTHER" \
+        bash "$SCRIPT" "$@")
+}
+check "redirect: no argument resolves to the caller's tree" "$DEV1" "$(redirected "$DEV1")"
+check "redirect: --issue matches the caller's repository" "$DEV2" "$(redirected "$MAIN" --issue 108)"
+check "redirect: the other repository is still refused" "1" \
+    "$(redirected "$MAIN" "$OTHER" >/dev/null 2>&1; echo $?)"
 check "unmatched --issue exits 0" "0" "$(run "$MAIN" --issue 4242 >/dev/null 2>&1; echo $?)"
 check "unmatched --issue from a linked tree" "$DEV1" "$(run "$DEV1" --issue 4242)"
 # A hint the user typed is different: that is an explicit instruction, so a miss
