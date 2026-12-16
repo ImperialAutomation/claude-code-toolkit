@@ -930,6 +930,14 @@ gh pr edit <tracking_pr> --body-file /tmp/<project>-tracking-pr-update-$ARGUMENT
 
 **CRITICAL: Phase Final runs ALL verification steps as sub-agents.** The orchestrator's context is depleted after monitoring waves of sub-issues. Each verification step gets a fresh context window to do its job properly. The orchestrator only collects results and builds the summary.
 
+**Verification model: `sonnet`.** This is the one place the model of the
+Phase Final checks is set: the Step 1 and Step 2 spawns pass it as
+`model: "<verify_model>"`. They run checks and report, and the epic PR's review
+checks their fixes (#272, D4, D5 and D14). Step 3 (auth) and Step 4 (E2E) pass
+no `model`: they write tests and fixes in a security-sensitive area or a
+permanent artefact, which stays on the session model (D6, D7), as does the
+sub-issue implementer of Step 3 in Phase 1-N (D3).
+
 **If this is not the epic's first Phase Final** — a late sub-issue was merged
 after the first round, so verification runs again — then both verification
 progress files already hold a completed run. Reset each one before its spawn
@@ -962,7 +970,7 @@ tool (see "Reset the progress file before every spawn"). Phase Final is the step
 most likely to run twice on one epic — a late sub-issue merged after the first
 round sends it through again, against a file that already says `DONE`.
 
-Then spawn a background agent:
+Then spawn a background agent with `model: "<verify_model>"`:
 
 ```
 ## Task: Project Validation & Test Suite for Epic #<epic_number>
@@ -1083,7 +1091,7 @@ ERROR: <description>
 **First reset `/tmp/<project>-epic-verify-runtime-<epic>.txt`** with the Write
 tool (see "Reset the progress file before every spawn").
 
-Then spawn a background agent:
+Then spawn a background agent with `model: "<verify_model>"`:
 
 ```
 ## Task: Runtime Verification & Smoke Test for Epic #<epic_number>

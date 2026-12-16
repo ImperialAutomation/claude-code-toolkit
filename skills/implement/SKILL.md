@@ -197,6 +197,12 @@ The orchestrator (main session) only:
 - Receives a structured summary
 - Decides whether to proceed to Phase 4 or fix issues
 
+**Verification model: `sonnet`.** This is the one place the model of the
+verification sub-agent is set; Step 2 passes it, written `<verify_model>`. A
+cheaper model fits this step because the orchestrator checks its report (Step 4)
+and the PR review checks its outcome (#272, D2 and D14). Revert to the session
+model by deleting this paragraph and the `model` argument in Step 2.
+
 ### Step 0: Scope the verification to the diff's blast radius
 
 MANDATORY means "verify with fresh evidence", not "always run everything". Run
@@ -247,7 +253,7 @@ Before spawning, collect:
 
 ### Step 2: Spawn verification sub-agent
 
-Use the Task tool with `subagent_type: "general-purpose"` and the prompt below. Wait for completion (do NOT use `run_in_background: true` — Phase 4 depends on the result).
+Use the Task tool with `subagent_type: "general-purpose"`, `model: "<verify_model>"` (Phase 3, above) and the prompt below. Wait for completion (do NOT use `run_in_background: true` — Phase 4 depends on the result).
 
 ```
 ## Task: Final verification for issue #$ARGUMENTS
