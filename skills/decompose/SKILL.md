@@ -46,18 +46,24 @@ Does this breakdown look correct? I can:
 - **C)** Just create the draft PR template (no sub-issues yet)
 ```
 
-### Step 3: Create Branch (if needed)
+### Step 3: Resolve the Worktree and the Tracking Branch
 
-Check if branch exists:
-```bash
-git fetch origin
-git branch -a --list "*issue-$ARGUMENTS*"
-```
+Resolve the tree and put it on the tracking branch with the procedure `/refine`
+and `/implement` use: `~/.claude/skills/implement/references/issue-branch.md`,
+Step 1 and Step 2, without a hint. `<N>` is `$ARGUMENTS`, `<slug>` a short
+kebab-case summary of the issue title. The result is `<worktree>`, one absolute
+path, on `issue-$ARGUMENTS-<slug>`:
 
-If no branch exists, ask if user wants to create it:
-```bash
-git checkout -b issue-$ARGUMENTS-[feature-name]
-```
+- an existing `issue-$ARGUMENTS-*` branch or worktree (from an earlier `/refine`)
+  is reused;
+- in the toolkit repo the tree is the sibling worktree `../<repo>-$ARGUMENTS`, so
+  the live checkout stays on `main`;
+- uncommitted changes in the tree: do not switch or create, stop and tell the
+  user. A tracking branch carries only the decomposition, never unrelated work.
+
+Your working directory resets between Bash calls, so every git command below
+carries the tree: `git -C <worktree> ...` and
+`~/.claude/bin/git-commit.sh --repo <worktree> ...`, never a bare `git`.
 
 ### Step 3b: Ensure the Branch Has a Diff
 
@@ -68,8 +74,11 @@ not an edge case. The branch needs at least one commit before Step 4.
 
 Check whether the branch already differs from the base:
 ```bash
-git log --oneline origin/[base-branch]..HEAD
+git -C <worktree> fetch origin
+git -C <worktree> log --oneline origin/[base-branch]..HEAD
 ```
+
+`[base-branch]` comes from `~/.claude/bin/git-find-base-branch --repo <worktree>`.
 
 If that returns nothing, pick one of these:
 
@@ -78,8 +87,8 @@ Decomposing an issue usually comes with an actual change — a scope revision, a
 updated ADR, a doc that records why the breakdown looks like it does. If such a
 change exists, commit it on the tracking branch and the PR has a diff for free:
 ```bash
-git add [changed-files]
-~/.claude/bin/git-commit.sh --file /tmp/<project>-commit-msg-$ARGUMENTS.txt
+git -C <worktree> add [changed-files]
+~/.claude/bin/git-commit.sh --repo <worktree> --file /tmp/<project>-commit-msg-$ARGUMENTS.txt
 ```
 
 **B) Open with an empty commit.**
@@ -87,8 +96,11 @@ When there is genuinely nothing to commit yet, create an empty one so the PR can
 exist. Prefer this over inventing a placeholder file — an empty commit leaves no
 dead code to clean up later:
 ```bash
-git commit --allow-empty -m "chore: open tracking PR for #$ARGUMENTS"
+~/.claude/bin/git-commit.sh --repo <worktree> --allow-empty "chore: open tracking PR for #$ARGUMENTS"
 ```
+
+Always through `git-commit.sh`, never git's own commit command: it keeps the
+protected-branch guard and the commit trailer for this commit too.
 
 Do **not** create a throwaway file just to produce a diff — it violates the
 "delete old code" rule the moment it is committed, and someone has to remember to
@@ -152,15 +164,15 @@ issue-[number]-[feature] (this PR)
 ---
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude <noreply@anthropic.com>
 ```
+
+The `Co-Authored-By` trailer belongs in commits, not in the PR body.
 
 Write that body to `/tmp/<project>-pr-body-$ARGUMENTS.md` with the Write tool,
 then push the branch and open the PR as a draft:
 ```bash
-git push -u origin issue-$ARGUMENTS-[feature-name]
-gh pr create --draft --base [base-branch] \
+git -C <worktree> push -u origin issue-$ARGUMENTS-<slug>
+env -C <worktree> gh pr create --draft --base [base-branch] \
   --title "[feature name] (#$ARGUMENTS)" \
   --body-file /tmp/<project>-pr-body-$ARGUMENTS.md
 ```
@@ -225,18 +237,18 @@ gh api graphql -f query='
 }'
 ```
 
-2. Link each sub-issue to the parent:
+2. Link all sub-issues to the parent in one mutation, one aliased
+   `addSubIssue` per sub-issue:
 ```bash
 gh api graphql -f query='
 mutation {
-  addSubIssue(input: {issueId: "[parent-node-id]", subIssueId: "[sub-node-id]"}) {
-    issue { number }
-    subIssue { number }
-  }
+  a: addSubIssue(input: {issueId: "[parent-node-id]", subIssueId: "[sub-1-node-id]"}) { subIssue { number } }
+  b: addSubIssue(input: {issueId: "[parent-node-id]", subIssueId: "[sub-2-node-id]"}) { subIssue { number } }
+  ...
 }'
 ```
 
-**Do this for ALL created sub-issues.** This enables GitHub's native sub-issue tracking in the UI.
+**Include ALL created sub-issues** in that one call. This enables GitHub's native sub-issue tracking in the UI.
 
 ### Step 5c: Verify Created Sub-Issues
 

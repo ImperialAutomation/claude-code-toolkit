@@ -1,10 +1,11 @@
 # Issue branch: resolve the worktree, then put it on `issue-<N>-<slug>`
 
-One procedure, used by two skills (#422, D4):
+One procedure, used by three skills (#422, D4; #258, D2):
 
 - `/implement`: Phase 1 step 1 (resolve) and Phase 2 step 1 (branch);
 - `/refine`: at the end of Phase 4, so the retro that follows has a branch to
-  commit on, and `/implement` later continues on it.
+  commit on, and `/implement` later continues on it;
+- `/decompose`: Step 3, for the tracking branch its draft PR is opened from.
 
 Whichever skill runs it second finds the first one's branch and reuses it; it
 never fails on it and never creates a second one.
@@ -68,6 +69,9 @@ git -C <worktree> branch --show-current
   do not switch or create. Report `Issue branch: not created, <worktree> has
   uncommitted changes`. Unrelated work must never move onto an issue branch;
   the retro then takes the PR route.
+- `/decompose` (#258, D3): the same check, but it stops there: a tracking
+  branch carries only the decomposition, and without a branch there is no
+  draft PR. Tell the user which tree is dirty.
 - `/implement`: switches as it always has; the changes move along.
 
 ## Report
