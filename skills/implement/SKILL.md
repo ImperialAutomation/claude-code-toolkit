@@ -198,9 +198,11 @@ The orchestrator (main session) only:
 - Decides whether to proceed to Phase 4 or fix issues
 
 **Verification model: `sonnet`.** This is the one place the model of the
-verification sub-agent is set; Step 2 passes it, written `<verify_model>`. A
-cheaper model fits this step because the orchestrator checks its report (Step 4)
-and the PR review checks its outcome (#272, D2 and D14). Revert to the session
+verification sub-agent is set; Step 2 passes it, written `<verify_model>`. The
+sub-agent does more than check: it commits root-cause fixes, tests for unverified
+ACs and fixes for `/review` findings, and Step 4 takes its report as the
+evidence. The check on that work is the PR review (`/queue-run` Step 4c, or the
+human), and #272 accepted that trade-off (D2 and D14). Revert to the session
 model by deleting this paragraph and the `model` argument in Step 2.
 
 ### Step 0: Scope the verification to the diff's blast radius
