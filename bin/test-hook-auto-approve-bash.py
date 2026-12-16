@@ -2978,6 +2978,144 @@ finally:
     shutil.rmtree(strip_tmp, ignore_errors=True)
 
 
+# --- gh text flags with command substitution (issue #217) ---------------------
+# A backtick inside `--body "..."` is real command substitution: the shell runs
+# it and the posted text silently loses that part. `$(cat f)` defeats the
+# first-token match. Both are denied with a hint to the file-based route.
+
+GH_SUB_BODY = "gh issue comment 1 --body \"a `b` c\""
+GH_SUB_SHORT_BODY = 'gh pr create --title x -b "$(cat f)"'
+GH_SUB_BODY_EQUALS = 'gh pr comment 1 --body="$(cat f)"'
+GH_SUB_ISSUE_CLOSE = 'gh issue close 1 --comment "$(cat f)"'
+GH_SUB_PR_CLOSE = 'gh pr close 1 -c "$(cat f)"'
+GH_SUB_TITLE = 'gh issue create --title "$(cat t)" --body-file f'
+
+check(
+    "gh-text: backtick in --body is a body substitution",
+    hook.gh_text_substitution_kinds(GH_SUB_BODY) == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: $(...) in -b is a body substitution",
+    hook.gh_text_substitution_kinds(GH_SUB_SHORT_BODY) == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: --body=$(...) is a body substitution",
+    hook.gh_text_substitution_kinds(GH_SUB_BODY_EQUALS) == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: gh issue close --comment $(...) is a close-comment substitution",
+    hook.gh_text_substitution_kinds(GH_SUB_ISSUE_CLOSE) == {hook.GH_TEXT_CLOSE_COMMENT},
+)
+check(
+    "gh-text: gh pr close -c $(...) is a close-comment substitution",
+    hook.gh_text_substitution_kinds(GH_SUB_PR_CLOSE) == {hook.GH_TEXT_CLOSE_COMMENT},
+)
+check(
+    "gh-text: --title $(...) is a title substitution",
+    hook.gh_text_substitution_kinds(GH_SUB_TITLE) == {hook.GH_TEXT_TITLE},
+)
+check(
+    "gh-text: body and title both substituted report both",
+    hook.gh_text_substitution_kinds('gh pr create -t "$(cat t)" --body "$(cat b)"')
+    == {hook.GH_TEXT_BODY, hook.GH_TEXT_TITLE},
+)
+check(
+    "gh-text: seen through env -C",
+    hook.gh_text_substitution_kinds(
+        f'env -C {PROJECT_DIR} gh issue comment 1 --body "$(cat f)"'
+    ) == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: seen through an rtk prefix",
+    hook.gh_text_substitution_kinds('rtk gh issue comment 1 --body "$(cat f)"')
+    == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: seen inside gh-app-token.sh",
+    hook.gh_text_substitution_kinds(
+        '~/.claude/bin/gh-app-token.sh --repo o/r -- gh pr comment 1 --body "$(cat f)"'
+    ) == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: seen inside cmd-save.sh",
+    hook.gh_text_substitution_kinds(
+        '~/.claude/bin/cmd-save.sh /tmp/o.txt gh issue comment 1 --body "$(cat f)"'
+    ) == {hook.GH_TEXT_BODY},
+)
+check(
+    "gh-text: seen as the second segment of a chain",
+    hook.gh_text_substitution_kinds('git status && gh issue comment 1 --body "$(cat f)"')
+    == {hook.GH_TEXT_BODY},
+)
+
+for unchanged in (
+    "gh issue comment 1 --body-file f",
+    'gh issue comment 1 --body "plain text"',
+    'gh pr create --title "fix: x" --body-file f',
+    "gh api repos/o/r -t '{{.x}}'",
+    "gh api repos/o/r -t '`x`'",
+    'gh release create v1 --notes "$(cat f)"',
+    'gh issue list --search "$(echo x)"',
+    'echo --body "$(cat f)"',
+    "gh issue comment 1 --body",
+    "gh issue comment 1 --body 'unterminated",
+):
+    check(
+        f"gh-text: not a gh text substitution: {unchanged}",
+        hook.gh_text_substitution_kinds(unchanged) == set(),
+    )
+
+approved, reason, rc = run_hook(GH_SUB_BODY)
+check("gh-text: hook denies a backtick body", not approved and reason is not None)
+check(
+    "gh-text: body hint names --body-file and a /tmp/<project> file",
+    reason is not None and "--body-file" in reason and "/tmp/<project>-" in reason,
+)
+check("gh-text: hook still exits 0", rc == 0)
+check(
+    "gh-text: hook gives a deny decision, not an ask",
+    hook_decision(GH_SUB_SHORT_BODY) == "deny",
+)
+
+approved, reason, _ = run_hook(GH_SUB_ISSUE_CLOSE)
+check(
+    "gh-text: close hint splits into a comment and a close",
+    not approved
+    and reason is not None
+    and "gh issue comment N --body-file" in reason
+    and "gh issue close N --reason completed" in reason,
+)
+
+approved, reason, _ = run_hook(GH_SUB_TITLE)
+check(
+    "gh-text: title hint asks for a literal title",
+    not approved and reason is not None and "literal" in reason,
+)
+
+check(
+    "gh-text: denied inside gh-app-token.sh with the gh hint, not the wrapper hint",
+    "--body-file"
+    in (run_hook(
+        '~/.claude/bin/gh-app-token.sh --repo o/r -- gh pr comment 1 --body "$(cat f)"'
+    )[1] or ""),
+)
+check(
+    "gh-text: denied in a cd chain with the gh hint",
+    "--body-file"
+    in (run_hook(f'cd {PROJECT_DIR} && gh issue comment 1 --body "$(cat f)"')[1] or ""),
+)
+
+for still_approved in (
+    "gh issue comment 1 --body-file f",
+    'gh issue comment 1 --body "plain text"',
+    'gh pr create --title "fix: x" --body-file f',
+):
+    check(
+        f"gh-text: still approved: {still_approved}",
+        hook_decision(still_approved) == "allow",
+    )
+
+
 shutil.rmtree(HERMETIC_DIR, ignore_errors=True)
 
 print(f"\nResults: {passed} passed, {failed} failed")
