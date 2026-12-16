@@ -52,16 +52,10 @@ Resolve the tree and put it on the tracking branch with the procedure `/refine`
 and `/implement` use: `~/.claude/skills/implement/references/issue-branch.md`,
 Step 1 and Step 2, without a hint. `<N>` is `$ARGUMENTS`, `<slug>` a short
 kebab-case summary of the issue title. The result is `<worktree>`, one absolute
-path, on `issue-$ARGUMENTS-<slug>`:
-
-- an existing `issue-$ARGUMENTS-*` branch or worktree (from an earlier `/refine`)
-  is reused;
-- in the toolkit repo the tree is the sibling worktree `../<repo>-$ARGUMENTS`, so
-  the live checkout stays on `main`;
-- uncommitted changes in the tree when Step 2 would switch or create a branch:
-  do not switch or create, stop and tell the user. A tracking branch carries
-  only the decomposition, never unrelated work. A tree already on
-  `issue-$ARGUMENTS-*` (a resumed run) keeps its changes and continues.
+path, on `issue-$ARGUMENTS-<slug>`. That reference holds the rules for reusing
+an existing branch or worktree, for the toolkit's sibling worktree and for
+uncommitted changes (`/decompose` stops on them); follow it rather than a
+summary here.
 
 Your working directory resets between Bash calls, so every git command below
 carries the tree: `git -C <worktree> ...` and
@@ -74,13 +68,16 @@ carries the tree: `git -C <worktree> ...` and
 is opened *before* any implementation work exists, so this is the normal state,
 not an edge case. The branch needs at least one commit before Step 4.
 
-Check whether the branch already differs from the base:
+First determine `[base-branch]`; it is used here and in Step 4:
+```bash
+~/.claude/bin/git-find-base-branch --repo <worktree>
+```
+
+Then check whether the branch already differs from that base:
 ```bash
 git -C <worktree> fetch origin
 git -C <worktree> log --oneline origin/[base-branch]..HEAD
 ```
-
-`[base-branch]` comes from `~/.claude/bin/git-find-base-branch --repo <worktree>`.
 
 If that returns nothing, pick one of these:
 
@@ -174,13 +171,22 @@ issue-[number]-[feature] (this PR)
 The `Co-Authored-By` trailer belongs in commits, not in the PR body.
 
 Write that body to `/tmp/<project>-pr-body-$ARGUMENTS.md` with the Write tool,
-then push the branch and open the PR as a draft:
+then push the branch and open the PR the way `/implement` does, and turn it into
+a draft:
 ```bash
-git -C <worktree> push -u origin HEAD
-env -C <worktree> gh pr create --draft --base [base-branch] \
+~/.claude/bin/git-push-pr-merge.sh --repo <worktree> --base [base-branch] \
   --title "[feature name] (#$ARGUMENTS)" \
-  --body-file /tmp/<project>-pr-body-$ARGUMENTS.md
+  --body-file /tmp/<project>-pr-body-$ARGUMENTS.md --no-merge
+env -C <worktree> gh pr ready <PR_NUMBER> --undo
 ```
+
+`<PR_NUMBER>` is the `PR_NUMBER:` line the first command prints. Open the PR
+through `git-push-pr-merge.sh --repo <worktree>`, not `env -C <worktree> gh pr
+create`: the PR-creation hooks only recognise a PR command at command position,
+so an `env -C` prefix skips them. `hook-escalation-check.sh` matches the
+wrapper and takes the tree from its `--repo`; `hook-check-agent-review.sh`
+covers it in the projects whose `CHECKLIST_CMD_MATCH` names the wrapper, the
+same as for `/implement`.
 
 If this still fails with `No commits between ...`, Step 3b was skipped — go back
 and give the branch a commit.

@@ -517,6 +517,8 @@ R=$(cleanrepo r39 feature)
 OUT=$(bash "$SCRIPT" --repo "$R" "chore: nothing to commit" 2>&1)
 RC=$?
 check "exit non-zero" nonzero "$([[ $RC -ne 0 ]] && echo nonzero || echo "zero($RC)")"
+# git's own refusal, not an earlier failure (argument error, bad --repo).
+contains "git refused: nothing to commit" "nothing to commit" "$OUT"
 check "no commit created" 1 "$(count_commits "$R")"
 
 echo "== 40. --allow-empty with message arguments -> empty commit =="
