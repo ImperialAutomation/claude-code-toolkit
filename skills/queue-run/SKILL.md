@@ -107,7 +107,8 @@ It prints `<N>` of the highest-priority `agent-rework` issue (oldest first
 within a priority), or nothing. A PR the human handed back on the PR itself
 (a reply to its decision card, or `agent-rework` on the PR) is moved onto
 its issue first, one line on stderr per PR; a warning there (a reply not in
-the card's answer format) goes into the Step 7 line. A number:
+the card's answer format) goes into the Step 7 line. The claim puts the
+issue's open PR back to draft with `queue:working` (#470). A number:
 follow `~/.claude/skills/queue-run/references/rework.md` (Read it now)
 instead of Steps 2 to 5, then Steps 6 and 7. Exit 1: as for Step 2.
 Nothing: check capacity.
@@ -203,6 +204,11 @@ error. Do not start Step B.
 
 Invoke the Skill tool with skill "implement" and args "<N> <worktree>", and
 follow it. Phase 4 opens the PR with `--no-merge`: never merge anything.
+Right after Phase 4 prints the PR URL, before anything else, make the PR a
+draft that says the loop is still at work:
+`~/.claude/bin/queue-claim.sh --repo <worktree> pr-state <url> working`.
+A non-zero exit does not stop you: note its stderr and go on (the runner
+repeats the call).
 This run is unattended, so its Phase 6 is `/retro <N> auto`: it pushes its
 `retro:` commit to the PR branch and rewrites the PR body's `## Retro`
 section. It never creates a toolkit issue or a `retro-*` PR.
@@ -269,6 +275,13 @@ the final context size.
 Only when the report is `PR_OPENED`, `gh-save.sh /tmp/<project>-queue-pr-<N>.json pr view <url> --json number,state`
 reads `OPEN`, and the labels (read as in Step 5) do not include
 `needs-human`. Otherwise go to Step 5.
+
+First put the PR in the state `working` (draft + `queue:working`, #470), the
+backstop for the issue sub-agent's own call; it is idempotent:
+`~/.claude/bin/queue-claim.sh --repo <repo> pr-state <url> working`. Exit 1:
+report its stderr and stop the loop (see "Pacing"); the issue keeps
+`agent-wip`. The PR stays `working` through every review and fix round below,
+until the release sets its final state (Step 5).
 
 The prompts, their inputs and response formats are in
 `~/.claude/skills/queue-run/references/review-and-fix.md`; Read it now. The
@@ -397,6 +410,12 @@ Every other issue:
 | `FAILED`, no usable report, or a PR URL that does not resolve to an open PR | `release <N> failed /tmp/<project>-queue-failure-<N>.md` |
 
 `pr` swaps `agent-ready` for `agent-pr`, so the issue is not claimed again.
+
+Every release also sets the PR state (#470): `pr <url>` makes the PR ready
+for review with `queue:ready`, `pr <url> <note>` with `queue:needs-decision`;
+`escalated` and `failed` give `queue:needs-decision` to an open PR closing the
+issue that is still `queue:working`. A PR carries exactly one `queue:*` state
+label; the filtered PR list shows what may be merged.
 
 For a failure, first write `/tmp/<project>-queue-failure-<N>.md` with the
 Write tool: the ERROR, ATTEMPTS and LAST_ERROR_OUTPUT of the report (or "the
@@ -534,6 +553,7 @@ next one runs (#188, D6).
 
 ## What this skill does not do
 
-- Merge: the human merges every PR.
+- Merge: the human merges every PR, once it shows `queue:ready` (or after
+  answering a `queue:needs-decision`).
 - Claim epics: `/implement-epic` stays a human choice (#188, D7).
 - Answer escalations: it releases the issue with `needs-human` and moves on.

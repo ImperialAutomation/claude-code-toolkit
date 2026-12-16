@@ -106,6 +106,16 @@ which the queue runner checks before a claim. The limit is 3, or the
 separate brake from the loop's issue budget (`--budget`): the WIP limit
 protects review time, the budget protects tokens (#251, D6).
 
+A loop PR also carries exactly one PR state label, set by
+`bin/queue-claim.sh` at every transition (#470) and created in the
+repository when missing:
+
+| PR label | Meaning |
+|---|---|
+| `queue:working` | A sub-agent of the loop works on the PR; it is a draft, so GitHub does not merge it. From the moment the PR is opened, or `claim --rework` claims its issue, until the release |
+| `queue:needs-decision` | Ready for review, but a decision of yours comes first: the release had a note (`needs-human`), or the run escalated or failed while the PR was `queue:working` |
+| `queue:ready` | Ready for review and to merge: the release had no note |
+
 ### Back to the loop after a review (#300)
 
 Every review of an agent PR after its release passes the human: their own
