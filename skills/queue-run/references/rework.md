@@ -13,7 +13,8 @@ posting what should change (a PR review, review comments, a PR comment).
 `claim --rework` finds both through the PR's closing issues and moves the
 labels itself: `needs-human` off the PR and the issues, `agent-rework` from
 the PR onto the issues. `agent-rework` on the issue, set by hand once it has
-no `needs-human`, still works (`docs/escalation-list.md`). The loop pushes to
+no `needs-human`, still works (`<toolkit-root>/docs/escalation-list.md`,
+`<toolkit-root>` the parent of `readlink -f ~/.claude/skills`). The loop pushes to
 the existing PR branch and never opens a PR.
 
 The sub-agents are the **Fix round** and the **Reviewer** of

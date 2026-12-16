@@ -1,0 +1,76 @@
+#!/bin/bash
+# Tests that the skills name the escalation list by a path that resolves from
+# any project repo.
+#
+# Usage:
+#   bin/tests/test-skill-escalation-list-path.sh
+#
+# The skills run in a project repo, not in the toolkit. A bare
+# `docs/escalation-list.md` resolves against the project root, where the file
+# does not exist, and an auto run that cannot read the list skipped the
+# escalation categories and adopted a decision that should have escalated
+# (#301). So every mention under skills/ must be
+# `<toolkit-root>/docs/escalation-list.md`, and a file that mentions it must
+# say how `<toolkit-root>` resolves (`readlink -f ~/.claude/skills`).
+#
+# Only tracked files are checked: an untracked skills/.trash/ is not shipped.
+
+set -uo pipefail
+
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+PASS=0; FAIL=0
+
+check() { # name expected actual
+    if [[ "$2" == "$3" ]]; then echo "  PASS: $1"; PASS=$((PASS+1))
+    else echo "  FAIL: $1 (expected '$2', got '$3')"; FAIL=$((FAIL+1)); fi
+}
+
+LIST='docs/escalation-list\.md'
+PREFIX='<toolkit-root>/'
+RESOLVE='readlink -f ~/.claude/skills'
+
+# bad_mentions <repo>: one line per offending file under skills/, sorted:
+#   <path>: bare      a mention without the <toolkit-root>/ prefix
+#   <path>: no-root   a mention, but the file never says how the root resolves
+bad_mentions() {
+    local repo="$1" path
+    git -C "$repo" ls-files -- skills | while read -r path; do
+        grep -qE "$LIST" "$repo/$path" || continue
+        if grep -oE "(${PREFIX})?${LIST}" "$repo/$path" | grep -qv "^${PREFIX}"; then
+            echo "$path: bare"
+        fi
+        grep -qF "$RESOLVE" "$repo/$path" || echo "$path: no-root"
+    done | sort
+}
+
+echo "== fixture: the check finds what it should =="
+F="$T/repo"
+mkdir -p "$F/skills/a" "$F/skills/b" "$F/skills/c" "$F/skills/d"
+git -C "$F" init -q
+printf 'Read `docs/escalation-list.md`.\n' > "$F/skills/a/SKILL.md"
+printf 'Root: parent of `readlink -f ~/.claude/skills`.\nRead `<toolkit-root>/docs/escalation-list.md` and `docs/escalation-list.md`.\n' > "$F/skills/b/SKILL.md"
+printf 'Read `<toolkit-root>/docs/escalation-list.md`.\n' > "$F/skills/c/SKILL.md"
+printf 'Root: parent of `readlink -f ~/.claude/skills`.\nRead `<toolkit-root>/docs/escalation-list.md`.\n' > "$F/skills/d/SKILL.md"
+git -C "$F" add -A
+check "fixture reports bare mentions and a missing root definition" \
+    $'skills/a/SKILL.md: bare\nskills/a/SKILL.md: no-root\nskills/b/SKILL.md: bare\nskills/c/SKILL.md: no-root' \
+    "$(bad_mentions "$F")"
+
+echo "== this repository =="
+check "every mention under skills/ is <toolkit-root>/docs/escalation-list.md with the root defined" \
+    "" "$(bad_mentions "$REPO_DIR")"
+
+echo "== unreadable list stops an auto run =="
+REFINE="$REPO_DIR/skills/refine/SKILL.md"
+QUEUE="$REPO_DIR/skills/queue-run/SKILL.md"
+check "refine names the Stopped: outcome" "yes" \
+    "$(grep -qF 'Stopped: escalation list unreadable at' "$REFINE" && echo yes || echo no)"
+check "queue-run Step A reports FAILED on a refine Stopped:" "yes" \
+    "$(tr '\n' ' ' < "$QUEUE" | grep -qE 'ended with `Stopped:`[^.]*\), stop here and report FAILED' && echo yes || echo no)"
+
+echo
+echo "Results: $PASS passed, $FAIL failed"
+[[ "$FAIL" -eq 0 ]]
