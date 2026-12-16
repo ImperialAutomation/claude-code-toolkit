@@ -300,8 +300,11 @@ until it does.
 - No command with side effects on the running environment unless every such call
   is stubbed: no `docker exec`, `docker compose up/down/restart`, container
   restarts, migrations, DB writes or seeding, and no script that reconciles into
-  a container. Read-only commands (`docker ps`, `docker logs`, a GET request) are
-  fine.
+  a container. Read-only commands (`docker ps`, `docker logs`, a GET request,
+  a probe such as `docker exec <api> alembic current`) are fine, and so is the
+  project's documented test entry point, also when it runs through
+  `docker compose exec`. A stack you started yourself (Step F's isolated stack)
+  is yours: you may restart, migrate and seed it.
 - A test that runs a real script must put a failing `docker` stub first in
   `PATH`, and assert it was not called. Stub the DB clients the script calls the
   same way.
@@ -311,7 +314,7 @@ until it does.
   (deadlocks, a busy test database) under `KNOWN_ISSUES` instead.
 - A broken state you caused or found and cannot repair with your permissions:
   stop, and report it under `KNOWN_ISSUES` with the exact repair command,
-  addressed to the user. Never ask the orchestrator to run a command you were
+  addressed to the user (in either response format). Never ask the orchestrator to run a command you were
   denied: that routes around the permission check.
 
 Project policies — read these BEFORE verifying:
@@ -399,10 +402,12 @@ If findings with severity > INFO:
 
 ### Step F: API smoke test (skip if has_backend_endpoints = false)
 First establish the project's own names — read `<worktree>/CLAUDE.md` and the
-compose file for the API container, an isolated stack (a per-worktree compose
-project, a disposable container) and the login helper. Never guess a container
-name or script path; if the project defines none, skip this step and report SKIP
-with the reason.
+compose file for the API container, the login helper, the restart and migrate
+commands, and an isolated stack (a per-worktree compose project, a disposable
+container) if it has one. Never guess a container name, script path or command;
+if the project defines no API container, skip this step and report SKIP with the
+reason. A missing isolated stack is no reason to skip: use the running stack
+read-only.
 
 Which stack: the isolated stack when the project defines one. You start it, so
 you may restart, migrate and seed it, and you stop it when done. Otherwise the
@@ -414,7 +419,10 @@ no seeding, no DB writes.
    report `SMOKE_TEST: SKIP` with the reason, put the command the user could run
    (restart, migrate) under `KNOWN_ISSUES`, and do not run it
 2. Seed test accounts only on an isolated stack, with the project's seed command
-3. Log in with the project's login helper and capture the token it writes
+3. Log in with the project's login helper and capture the token it writes. On
+   the running stack, a login that writes to the database (a refresh-token row,
+   `last_login`) is a DB write: skip it, and list the endpoints that need it as
+   not smoke-tested in the SMOKE_TEST line
 4. Call each new/modified endpoint, verify 2xx + correct JSON structure. On the
    running stack call only endpoints without side effects; list the others as
    not smoke-tested in the SMOKE_TEST line
@@ -438,16 +446,24 @@ INTEGRATION: PASS/FAIL/SKIP — <what was verified or reason for skip>
 AC_VERIFIED: <verified count>/<total count> or SKIP — <one-line summary>
 REVIEW: PASS/WARN/FAIL — <iterations used, findings remaining>
 SMOKE_TEST: PASS/FAIL/SKIP — <endpoints tested or reason for skip>
-KNOWN_ISSUES: <list of remaining review findings, or "none">
+KNOWN_ISSUES: <remaining review findings and repair commands for the user, or "none">
 AC_UNVERIFIED: <list of UNVERIFIED criteria needing manual review, or "none">
 
 FAILED:
 ERROR: <description of what blocked verification>
 STEP: <which step failed>
 LAST_OUTPUT: <relevant error output>
+KNOWN_ISSUES: <repair commands for the user, or "none">
 ```
 
 ### Step 3: Handle sub-agent result
+
+Whatever the result, a repair, restart or migration command in the report
+(under `KNOWN_ISSUES` or anywhere else) goes to the user, never into a tool call
+of yours: it lands in the PR body's `## Known Issues`. The sub-agent may have
+been denied exactly that command, and running it for it routes around the
+permission check. "Fix" below means a fix in `<worktree>`, never a repair of the
+running environment.
 
 **On VERIFICATION_COMPLETE:**
 - If any of TESTS/COLLECTION/VALIDATION/INTEGRATION/REVIEW/SMOKE_TEST is FAIL → fix the issue at root cause, then re-run Step 2 (spawn a fresh verification sub-agent — do NOT proceed to Phase 4 with failures)
@@ -455,14 +471,11 @@ LAST_OUTPUT: <relevant error output>
   unloadable test tree means no test in the project runs, so there is no green
   evidence for anything else in this report
 - If all are PASS/WARN/SKIP → store `KNOWN_ISSUES` and `AC_UNVERIFIED` for inclusion in the PR body, proceed to Phase 4
-- A repair, restart or migration command in the report (under `KNOWN_ISSUES` or
-  anywhere else) goes to the user, never into a tool call of yours: it lands in
-  the PR body's `## Known Issues`. The sub-agent may have been denied exactly
-  that command, and running it for it routes around the permission check
 
 **On FAILED:**
 - Investigate the error in the orchestrator (the sub-agent couldn't complete verification)
-- Fix and re-spawn
+- Store its `KNOWN_ISSUES` for the PR body, as above
+- Fix in `<worktree>` and re-spawn
 
 ### Step 4: Verify claims with evidence
 

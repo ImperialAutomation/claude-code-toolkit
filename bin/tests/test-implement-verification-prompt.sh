@@ -63,6 +63,10 @@ check "never ask the orchestrator to run a denied command" "yes" \
     "$(has "$PROMPT" 'Never ask the orchestrator to run a command you were denied')"
 check "orchestrator never runs a repair from a sub-agent report" "yes" \
     "$(has "$STEP_3" 'goes to the user, never into a tool call of yours')"
+check "that rule covers every result, FAILED included (stated before the per-result branches)" "yes" \
+    "$(has "${STEP_3%%\*\*On VERIFICATION_COMPLETE*}" 'goes to the user, never into a tool call of yours')"
+check "the FAILED format carries KNOWN_ISSUES too" "yes" \
+    "$(has "${PROMPT#*FAILED: ERROR:}" 'KNOWN_ISSUES:')"
 
 echo "== Step F leaves the running stack alone =="
 check "Step F no longer restarts the API container" "no" \
