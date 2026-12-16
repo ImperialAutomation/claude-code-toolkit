@@ -81,6 +81,10 @@ check "the FAILED format carries KNOWN_ISSUES too" "yes" \
 echo "== Step F leaves the running stack alone =="
 check "Step F no longer restarts the API container" "no" \
     "$(has_i "$STEP_F" 'restart the API container')"
+# A reworded restart instruction must fail too: a numbered step that opens with
+# (re)start, or a docker restart command, in Step F.
+check "Step F has no restart step or docker restart command" "no" \
+    "$(grep -qiE '(^| )[0-9]+\. (re)?start |docker( compose)? restart' <<< "$STEP_F" && echo yes || echo no)"
 check "Step F prefers an isolated stack" "yes" \
     "$(has "$STEP_F" 'the isolated stack when the project defines one')"
 check "Step F is read-only against the running stack" "yes" \
