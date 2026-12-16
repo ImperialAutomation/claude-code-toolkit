@@ -523,7 +523,9 @@ OUT=$(bash "$SCRIPT" --repo "$R" --allow-empty "chore: open tracking PR" 2>&1)
 RC=$?
 check "exit zero" 0 "$RC"
 check "commit created" 2 "$(count_commits "$R")"
-check "commit is empty" "" "$(git -C "$R" diff --name-only HEAD~1 HEAD)"
+# Same tree as its parent; without a new commit HEAD~1 does not exist and the
+# expected value is git's error text, so this cannot pass vacuously.
+check "commit is empty" "$(git -C "$R" rev-parse 'HEAD~1^{tree}' 2>&1)" "$(git -C "$R" rev-parse 'HEAD^{tree}')"
 check "flag not in commit message" "chore: open tracking PR" "$(git -C "$R" log -1 --format='%B')"
 
 echo "== 41. --allow-empty with --file -> empty commit =="
