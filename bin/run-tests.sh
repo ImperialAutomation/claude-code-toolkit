@@ -45,11 +45,9 @@ set -uo pipefail
 # Physical path: through the ~/.claude/bin symlink this is the live checkout.
 SELF_BIN_DIR=$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SELF_REPO_DIR=$(dirname "$SELF_BIN_DIR")
+# Also brings in lib/git-env.sh (git_env_load, git_env_isolate).
 # shellcheck source=bin/lib/live-checkout.sh
 . "$SELF_BIN_DIR/lib/live-checkout.sh"
-
-# shellcheck source=bin/lib/git-env.sh
-. "$SELF_BIN_DIR/lib/git-env.sh"
 
 # Exit status of a command substitution whose git_env_isolate failed, told
 # apart from the status of the git call it guards.

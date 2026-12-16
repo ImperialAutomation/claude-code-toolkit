@@ -115,8 +115,9 @@ if [ -n "$REPO_DIR" ]; then
 fi
 
 # An exported GIT_DIR, GIT_COMMON_DIR or the like would make every git call
-# below describe (and clean up) that repository instead (#372).
-git_env_isolate || { echo "Error: cannot clear the git environment" >&2; exit 1; }
+# below describe (and clean up) that repository instead (#372). The caller's
+# GIT_CONFIG_* stay: they carry settings (auth, proxy) for the fetch and push.
+git_env_isolate --keep-config || { echo "Error: cannot clear the git environment" >&2; exit 1; }
 
 FEATURE_BRANCH="${POSITIONAL[0]:-$(git_filtered branch --show-current)}"
 BASE_BRANCH="${POSITIONAL[1]:-}"
