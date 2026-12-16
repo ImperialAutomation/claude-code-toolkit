@@ -271,10 +271,11 @@ back to the human with no review-app thread left unanswered. Only a thread
 that already carries a `left` reply of an earlier round, whose decision-card
 question no comment in the list answers, stays as it is without a new reply.
 
-**A rejection the reviewer still holds** (#444, D2). A review-app thread
-whose comments hold a queue-runner `rejected:` reply followed by a later
-"Still applies at this re-review" reply was reopened by the re-review: the
-reviewer and the earlier fix round disagree. Never reject it again. Fix it
+**A rejection the reviewer still holds** (#444, D2). An open review-app
+thread the list marks `"rejected_before": true` (one of its comments is a
+queue-runner `rejected:` reply) was reopened by the re-review, also when
+the re-review's own reply on it is missing: the reviewer and the earlier
+fix round disagree. Never reject it again. Fix it
 when it holds, is in scope and the fix is small and needs no decision;
 otherwise it is a `left` finding with the question whether the finding or
 the earlier rejection holds (options: fix it in this PR, keep the rejection
@@ -390,11 +391,16 @@ The caller measures the fix sub-agent's tokens, then:
 **Second thread round** (#444, D1). A re-review `APPROVE` can open new
 review-app threads, or reopen a rejected one (D2). List the open threads as
 in Step 4c step 3 (`pr-review-threads.py list`) and count the **unanswered**
-ones: `"app_thread": true`, and the last comment is not the queue runner's
+ones: `"app_thread": true`, and no comment of it is the queue runner's
 `left: see decision card` reply (the body `<!-- queue-runner -->`, a
-newline, then that text). A `left` thread of the earlier round is already on
-the decision card and gets no new reply, so it alone starts no round; it
-still gives the release its note.
+newline, then that text). Any comment counts, not only the last: a
+re-review that still holds a `left` finding replies "Still applies" on its
+thread, and that reply does not make it unanswered. A `left` thread of the
+earlier round is already on the decision card and gets no new reply, so it
+alone starts no round; it still gives the release its note. After a second
+thread round the decision card takes the `left`, `left (scope)` and
+`rejected` lines of both rounds' `ROUND`, since the second round does not
+repeat a `left` thread of the first.
 
 - at least one: spawn the Fix round once more with `<comments>` = the
   re-review's `REVIEW_URL` (the second thread round). After it, the caller

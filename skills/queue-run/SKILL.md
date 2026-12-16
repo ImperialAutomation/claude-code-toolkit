@@ -297,8 +297,9 @@ never the issue sub-agent's plan or report (#288, D1).
 5. Re-review `APPROVE` (after step 2 or 3): the **second thread round**
    (#444, D1, "After the fix round" in `review-and-fix.md`). List the
    threads as in step 3, into `/tmp/<project>-queue-threads-<N>-2.json`,
-   and count the unanswered review-app threads (a thread whose last comment
-   is the runner's `left` reply does not count). At least one: spawn the Fix
+   and count the unanswered review-app threads (a thread that carries the
+   runner's `left` reply does not count, also when the re-review replied on
+   it after that). At least one: spawn the Fix
    round with `<comments>` = the re-review's `REVIEW_URL`, measured into
    `-fix-2`, then read the labels as in Step 5 (`needs-human` now counts as
    its `ESCALATED`); on `FIXED`, a final re-review (into `-review-3`) only on

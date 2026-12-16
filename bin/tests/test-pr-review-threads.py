@@ -145,6 +145,10 @@ PAGES = [
                thread("PRRT_ours", comment_id=104, later=[(HUMAN, f"{MARKER}\nleft: see decision card")]),
                thread("PRRT_mixed", comment_id=105, later=[(HUMAN, "I disagree, this does hold")]),
                human_opened,
+               # A reopened rejection whose re-review reply failed (#444): open,
+               # its rejected: reply still last.
+               thread("PRRT_reopened", comment_id=110,
+                      later=[(HUMAN, f"{MARKER}\nrejected: by design")]),
                # Resolved threads for list --rejected (#444, D2).
                thread("PRRT_rejected", resolved=True, comment_id=107,
                       later=[(HUMAN, f"{MARKER}\nrejected: by design")]),
@@ -199,7 +203,7 @@ r, out = run("list", "--repo", "owner/repo", "--pr", "42")
 ids = [t["id"] for t in out] if isinstance(out, list) else []
 check("list: exit 0", r.returncode == 0)
 check("list: only unresolved threads, outdated included, over both pages",
-      ids == ["PRRT_open", "PRRT_old", "PRRT_ours", "PRRT_mixed", "PRRT_human"])
+      ids == ["PRRT_open", "PRRT_old", "PRRT_ours", "PRRT_mixed", "PRRT_human", "PRRT_reopened"])
 check("list: both pages were read (second with the first page's cursor)",
       [c["input"]["variables"].get("cursor") for c in of_kind("list")] == [None, "1"])
 check("list: owner, name and PR number are the query variables",
@@ -226,6 +230,11 @@ check("list (#430): a human reply without the marker makes it no app_thread",
 check("list (#430): a thread a human opened is no app_thread", app.get("PRRT_human") is False)
 check("list: every entry says it is not resolved",
       all(t.get("resolved") is False for t in out or []))
+rejected_before = {t["id"]: t.get("rejected_before") for t in out or []}
+check("list (#444): an open thread holding a queue-runner rejected: reply is rejected_before",
+      rejected_before.get("PRRT_reopened") is True)
+check("list (#444): a left or human reply, or none, is not rejected_before",
+      all(rejected_before.get(t) is False for t in ("PRRT_open", "PRRT_ours", "PRRT_mixed")))
 check("list: no mutation sent", of_kind("reply") == [] and of_kind("resolve") == [])
 check("list without --app runs gh as the user (no token script)",
       not (STUB / "token.log").exists() and all(c["gh_token"] is None for c in calls()))
@@ -236,11 +245,14 @@ ids = [t["id"] for t in out] if isinstance(out, list) else []
 check("list --rejected: exit 0", r.returncode == 0)
 check("list --rejected: the open threads plus the resolved review-app thread whose last reply "
       "is a queue-runner rejected:",
-      ids == ["PRRT_open", "PRRT_old", "PRRT_ours", "PRRT_mixed", "PRRT_human", "PRRT_rejected"])
+      ids == ["PRRT_open", "PRRT_old", "PRRT_ours", "PRRT_mixed", "PRRT_human", "PRRT_reopened",
+              "PRRT_rejected"])
 by_id = {t["id"]: t for t in out or []}
 check("list --rejected: the rejected thread is marked resolved, the open ones not",
       by_id.get("PRRT_rejected", {}).get("resolved") is True
       and by_id.get("PRRT_open", {}).get("resolved") is False)
+check("list --rejected: the rejected thread is rejected_before",
+      by_id.get("PRRT_rejected", {}).get("rejected_before") is True)
 check("list --rejected: a resolved thread fixed, or one a human answered after the rejection, "
       "is not listed", "PRRT_fixed" not in ids and "PRRT_rej_then_human" not in ids)
 

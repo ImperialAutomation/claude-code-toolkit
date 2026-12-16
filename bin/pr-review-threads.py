@@ -26,6 +26,7 @@ one JSON list on stdout:
 
   [{"id": "PRRT_...", "path": "bin/x.sh", "line": 12, "original_line": 10,
     "outdated": false, "app_thread": true, "resolved": false,
+    "rejected_before": false,
     "comments": [{"id": 123, "author": "login", "author_type": "Bot",
                   "url": "...#discussion_r123", "body": "..."}]}]
 
@@ -34,6 +35,12 @@ one JSON list on stdout:
   true: a finding the runner rejected and resolved (reply --resolve rejected).
   /pre-merge --post matches a re-review's findings against them, so a finding
   that still holds is answered in that thread instead of a new one.
+
+  "rejected_before" (#444) is true when any comment of the thread is a
+  queue-runner `rejected:` reply. On an open review-app thread it means a
+  re-review reopened a rejection (or its resolve failed): the fix round never
+  rejects it again. It does not depend on the wording of the re-review's
+  reply, and it holds also when the reopen succeeded but that reply failed.
 
   "id" is what reply --thread takes. A comment's "id" is the number in a
   `#discussion_r<id>` URL, so a review comment maps to its thread. "line" is
@@ -66,16 +73,18 @@ rework.md) never reads it as review input. The outcome fixes the text:
 
   Result on stdout:
     {"status": "replied", "thread": "...", "outcome": "fixed",
-     "reply_url": "...", "resolved": true}
+     "reply_url": "...", "resolved": true, "reopened": false}
 
 pre-merge-post.py calls reply() of this module with reopen=True for such a
 rejected thread: the thread is unresolved (stage "unresolve") before the
 reply, so the disagreement is open again for the next round, and a failure
-of either step never hides the thread from list --rejected.
+of either step never hides the thread from list --rejected. The CLI never
+reopens, so its "reopened" is always false.
 
 A GitHub failure prints {"status": "failed", "stage": "list|reply|resolve",
 "error": "...", "reply_posted": false|true} on stdout ("reply_url" too when
-the reply is on the thread but the resolve failed).
+the reply is on the thread but the resolve failed). The stage "unresolve"
+comes only from reply() with reopen=True, never from the CLI.
 
 Exit codes:
   0  listed, or replied (and resolved for fixed, followup and
@@ -236,24 +245,23 @@ def is_app_thread(comments):
                for c in comments[1:])
 
 
-def is_rejected_by_runner(comments):
-    """True when the last comment is a queue-runner `rejected:` reply."""
-    if not comments:
-        return False
-    body = comments[-1]["body"] or ""
+def is_runner_rejection(comment):
+    """True when the comment is a queue-runner `rejected:` reply."""
+    body = comment["body"] or ""
     if not body.startswith(MARKER):
         return False
     return body[len(MARKER):].strip().startswith(REJECTED_PREFIX)
 
 
-def list_open_threads(run, repo, pr):
-    """Every unresolved review thread of the PR, in the list shape of --help."""
-    return list_threads(run, repo, pr)
+def is_rejected_by_runner(comments):
+    """True when the last comment is a queue-runner `rejected:` reply."""
+    return bool(comments) and is_runner_rejection(comments[-1])
 
 
 def list_threads(run, repo, pr, rejected=False):
-    """The unresolved review threads; with rejected, also the resolved review-app
-    threads the queue runner rejected (#444, D2)."""
+    """The unresolved review threads of the PR, in the list shape of --help; with
+    rejected, also the resolved review-app threads the queue runner rejected
+    (#444, D2)."""
     owner, name = repo.split("/", 1)
     threads, cursor = [], None
     while True:
@@ -276,7 +284,9 @@ def list_threads(run, repo, pr, rejected=False):
             threads.append({
                 "id": node["id"], "path": node.get("path"), "line": node.get("line"),
                 "original_line": node.get("originalLine"), "outdated": bool(node.get("isOutdated")),
-                "app_thread": app_thread, "resolved": resolved, "comments": comments,
+                "app_thread": app_thread, "resolved": resolved,
+                "rejected_before": any(is_runner_rejection(c) for c in comments),
+                "comments": comments,
             })
         info = page["pageInfo"]
         if not info.get("hasNextPage"):

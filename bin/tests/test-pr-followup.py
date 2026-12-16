@@ -293,6 +293,17 @@ check("a thread that already has the follow-up reply is only resolved",
       r.returncode == 0 and calls("reply") == [] and len(calls("resolve")) == 1
       and out["thread"]["resolved"] is True and out["thread"]["replied"] is False)
 
+rejected_thread = thread("PRRT_rej", [{"databaseId": 3, "url": "u",
+                                       "author": {"__typename": "User", "login": "me"},
+                                       "body": f"{MARKER}\nrejected: by design"}])
+rejected_thread["isResolved"] = True
+rejected_thread["comments"]["nodes"][0]["author"]["__typename"] = "Bot"
+reset_repo(threads=[rejected_thread])
+r, out = run(*file_args(key="PRRT_rej", extra=["--thread", "PRRT_rej"]))
+check("--thread on a resolved review-app thread the runner rejected (#444): replied and resolved",
+      r.returncode == 0 and len(calls("reply")) == 1 and len(calls("resolve")) == 1
+      and out["thread"]["replied"] is True and out["thread"]["resolved"] is True)
+
 reset_repo(threads=[thread("PRRT_c")])
 r, out = run(*file_args(extra=["--thread", "PRRT_c"]), env_extra={"STUB_FAIL": "reply"})
 check("a failed thread reply: exit 3, stage reply, the issue number kept for the retry",
