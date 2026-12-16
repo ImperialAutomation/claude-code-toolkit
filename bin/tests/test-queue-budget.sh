@@ -209,8 +209,8 @@ run gate 3
 check "readable list: exit 0" "0" "$RC"
 check "readable list: prints the budget" "budget 0/3" "$OUT"
 
-# Default path: the parent of `readlink -f ~/.claude/skills` plus
-# /docs/escalation-list.md, the resolution the skills use.
+# Default path: the root toolkit-root.sh prints plus /docs/escalation-list.md,
+# the resolution the skills use.
 reset
 TK="$T/toolkit"
 mkdir -p "$TK/skills" "$TK/docs" "$HOME/.claude"
@@ -229,6 +229,11 @@ check "skills not a symlink: exit 1" "1" "$RC"
 check "skills not a symlink: names the path under ~/.claude" \
     "stop: escalation list unreadable at $HOME/.claude/docs/escalation-list.md" "$OUT"
 rm -rf "$HOME/.claude/skills"
+# toolkit-root.sh fails without ~/.claude/skills: the fallback still names a path.
+OUT=$(env -u QUEUE_ESCALATION_LIST bash "$QB" gate 3 2>/dev/null); RC=$?
+check "skills missing: exit 1" "1" "$RC"
+check "skills missing: names the path under ~/.claude" \
+    "stop: escalation list unreadable at $HOME/.claude/docs/escalation-list.md" "$OUT"
 
 echo "== 5. idle counter =="
 reset

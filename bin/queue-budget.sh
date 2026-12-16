@@ -26,9 +26,8 @@
 #                  `runner` row (the session's own tokens, #270) is not a
 #                  release and never counts;
 #                - the escalation list <toolkit-root>/docs/escalation-list.md
-#                  is not a readable, non-empty file (#440). <toolkit-root> is the parent
-#                  of `readlink -f ~/.claude/skills`, the resolution the skills
-#                  use. The cause is machine-wide, so the loop stops before a
+#                  is not a readable, non-empty file (#440). <toolkit-root> is what
+#                  toolkit-root.sh prints, the resolution the skills use. The cause is machine-wide, so the loop stops before a
 #                  claim instead of failing every issue it would claim.
 #                Otherwise prints `budget <used>/<budget>` and exits 0. The
 #                first such gate of a session records the loop start in
@@ -65,8 +64,8 @@ set -uo pipefail
 RUNS_LOG="${QUEUE_RUNS_LOG:-$HOME/.claude/queue-runs.tsv}"
 STOP_FILE="${QUEUE_STOP_FILE:-$HOME/.claude/queue-stop}"
 IDLE_DIR="${QUEUE_IDLE_DIR:-$HOME/.claude/queue-idle}"
-# The escalation list, relative to <toolkit-root> (the parent of the resolved
-# ~/.claude/skills).
+# The escalation list, relative to <toolkit-root> (toolkit-root.sh; the
+# fallback when it fails is the parent of ~/.claude/skills).
 SKILLS_LINK="$HOME/.claude/skills"
 ESCALATION_LIST_REL="docs/escalation-list.md"
 # Column of the session id in the run log (queue-claim.sh, SESSION_COLUMN).
@@ -86,6 +85,7 @@ START_PATTERN='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 BIN_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 AGENT_TOKENS="$BIN_DIR/agent-tokens.py"
 QUEUE_CLAIM="$BIN_DIR/queue-claim.sh"
+TOOLKIT_ROOT="$BIN_DIR/toolkit-root.sh"
 
 usage() {
     echo "usage: $(basename "$0") gate <budget> | idle <max-idle> | worked | stop" >&2
@@ -115,17 +115,18 @@ session_ok() {
 }
 
 # escalation_list: the path the gate checks. Without the override it is
-# <toolkit-root>/docs/escalation-list.md; when ~/.claude/skills does not
-# resolve, the unresolved path is used, so the stop line still names one.
+# <toolkit-root>/docs/escalation-list.md, the root from toolkit-root.sh (the
+# resolution the skills use); when that fails, the parent of the unresolved
+# ~/.claude/skills is used, so the stop line still names a path.
 escalation_list() {
     if [[ -n "${QUEUE_ESCALATION_LIST:-}" ]]; then
         echo "$QUEUE_ESCALATION_LIST"
         return
     fi
-    local skills
-    skills=$(readlink -f "$SKILLS_LINK" 2>/dev/null) || skills="$SKILLS_LINK"
-    [[ -n "$skills" ]] || skills="$SKILLS_LINK"
-    echo "$(dirname "$skills")/$ESCALATION_LIST_REL"
+    local root
+    root=$("$TOOLKIT_ROOT" 2>/dev/null) || root=""
+    [[ -n "$root" ]] || root=$(dirname "$SKILLS_LINK")
+    echo "$root/$ESCALATION_LIST_REL"
 }
 
 idle_file() { echo "$IDLE_DIR/$SESSION_ID"; }
