@@ -64,6 +64,9 @@ CWD=$(jq -r '.cwd // empty' <<< "$INPUT" 2>/dev/null) || CWD=""
 
 # The PR call and its arguments, from the matched command onward.
 PR_ARGS=$(grep -oE -- "${CMD_MATCH}.*" <<< "$COMMAND" | head -1)
+# A chained call matches from its separator on (`; git-push-pr-merge.sh ...`):
+# drop the separator, or the cut below leaves nothing of the PR command (#434).
+PR_ARGS="${PR_ARGS#"${PR_ARGS%%[!;&|[:space:]]*}"}"
 IS_WRAPPER=false
 grep -qE 'git-push-pr-merge\.sh' <<< "${PR_ARGS%%[;&|]*}" && IS_WRAPPER=true
 

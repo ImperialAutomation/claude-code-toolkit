@@ -204,6 +204,18 @@ run "$WRAP --body-file $BODY"
 check "no hit: allowed" "0" "$RC"
 check "no hit: quiet" "" "$OUT"
 
+# A chained wrapper is the wrapper (#434): its --repo is the worktree, not a
+# GitHub repo for gh. Run from $T, which is no repository, so a check that
+# fell back to the cwd could not pass.
+for sep in ';' '&&'; do
+    reset_stub
+    labels 7 agent-wip
+    run "grep -c x $BODY $sep $WRAP --body-file $BODY"
+    check "chained wrapper after '$sep', clean diff: allowed" "0" "$RC"
+    check "chained wrapper after '$sep': gh ran in the --repo worktree" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
+    check "chained wrapper after '$sep': --repo not passed to gh" "no" "$(contains "$(cat "$STUB/calls")" "--repo")"
+done
+
 echo "== 8. gh pr create =="
 branch rules-gh rules/testing.md
 reset_stub
@@ -216,6 +228,12 @@ labels 7 agent-wip
 run "gh pr create -R owner/name --base main --title t --body-file $BODY" "$R"
 check "gh pr create -R: denied" "2" "$RC"
 check "-R is passed on to gh" "yes" "$(contains "$(cat "$STUB/calls")" "--repo owner/name")"
+reset_stub
+labels 7 agent-wip
+run "git fetch; gh pr create --repo owner/name --base main --title t --body-file $BODY" "$R"
+check "chained gh pr create --repo: denied" "2" "$RC"
+check "chained gh pr create: --repo is passed on to gh" "yes" "$(contains "$(cat "$STUB/calls")" "--repo owner/name")"
+check "chained gh pr create: gh ran in the cwd" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
 reset_stub
 labels 7 agent-wip
 run "gh pr create --base main --title t --body 'Closes #7'" "$R"
