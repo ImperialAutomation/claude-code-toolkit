@@ -1,5 +1,6 @@
 #!/bin/bash
-# Tests for secret-scan.sh path arguments and the ripgrep requirement.
+# Tests for secret-scan.sh path arguments, the ripgrep requirement and a
+# failing ripgrep.
 #
 # Usage:
 #   bin/tests/test-secret-scan.sh
@@ -19,7 +20,9 @@ if [[ ! -f "$SCRIPT" ]]; then
 fi
 
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+# Case 9 makes a directory mode 000; restore it first so an interrupted run
+# still removes the whole tree.
+trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 
 check() { # name expected actual
@@ -90,6 +93,79 @@ check "missing path exits 2" "2" "$(status "$T/clean" "$T/nope")"
 check "message names the path" "yes" "$(contains "$OUT" "$T/nope")"
 check "no cd error" "no" "$(contains "$OUT" "cd:")"
 check "no scan ran" "no" "$(contains "$OUT" "Result:")"
+
+# A stub rg first on PATH models an rg that is installed but cannot scan
+# (broken shim, wrong binary, unreadable subdirectory). The rest of PATH stays,
+# so grep, wc and git still resolve.
+# The stub's output lines live in side files, so no argument is interpolated
+# into the stub's source.
+make_rg_stub() { # dir exit-code stdout-line stderr-line
+    mkdir -p "$1"
+    [[ -n "$3" ]] && printf '%s\n' "$3" > "$1/stdout"
+    [[ -n "$4" ]] && printf '%s\n' "$4" > "$1/stderr"
+    printf '#!/bin/sh\nd=$(dirname "$0")\n[ -f "$d/stdout" ] && cat "$d/stdout"\n[ -f "$d/stderr" ] && cat "$d/stderr" >&2\nexit %d\n' \
+        "$2" > "$1/rg"
+    chmod +x "$1/rg"
+}
+
+echo "== 6. rg on PATH that exits 2: exit 2, rg's stderr shown, no verdict =="
+make_rg_stub "$T/rg2" 2 "" "rg-stub: no version selected"
+OUT=$(PATH="$T/rg2:$PATH" bash "$SCRIPT" "$T/clean" 2>"$T/rg2.err"); RC=$?
+ERR=$(<"$T/rg2.err")
+check "failing rg exits 2" "2" "$RC"
+check "message names ripgrep" "yes" "$(contains "$ERR" "ripgrep")"
+check "rg's stderr is passed through" "yes" "$(contains "$ERR" "rg-stub: no version selected")"
+check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
+
+echo "== 7. rg exits 2 with partial matches: still no verdict =="
+make_rg_stub "$T/rgpart" 2 "$T/clean/util.py:1:x" "rg-stub: Permission denied"
+OUT=$(PATH="$T/rgpart:$PATH" bash "$SCRIPT" "$T/clean" 2>"$T/rgpart.err"); RC=$?
+ERR=$(<"$T/rgpart.err")
+check "partial rg failure exits 2" "2" "$RC"
+check "rg's stderr is passed through" "yes" "$(contains "$ERR" "rg-stub: Permission denied")"
+check "partial match not printed" "no" "$(contains "$OUT" "util.py:1:x")"
+check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
+
+echo "== 8. rg exits 1 (no match) for every pattern: CLEAN, exit 0 =="
+make_rg_stub "$T/rg1" 1 "" ""
+OUT=$(PATH="$T/rg1:$PATH" bash "$SCRIPT" "$T/clean" 2>&1); RC=$?
+check "no-match rg exits 0" "0" "$RC"
+check "no-match rg reports CLEAN" "yes" "$(contains "$OUT" "Result: CLEAN")"
+
+echo "== 9. real rg on an unreadable subdirectory: exit 2, no verdict =="
+# root, or a user with CAP_DAC_READ_SEARCH/CAP_DAC_OVERRIDE, reads a mode-000
+# directory anyway, so the case is probed rather than decided from the uid.
+mkdir -p "$T/locked/sub"
+printf 'x = 1\n' > "$T/locked/sub/a.py"
+chmod 000 "$T/locked/sub"
+if ls "$T/locked/sub" >/dev/null 2>&1; then
+    echo "  SKIP: a mode-000 directory is still readable for this user"
+    chmod 755 "$T/locked/sub"
+else
+    OUT=$(bash "$SCRIPT" "$T/locked" 2>"$T/locked.err"); RC=$?
+    ERR=$(<"$T/locked.err")
+    chmod 755 "$T/locked/sub"
+    check "unreadable subdir exits 2" "2" "$RC"
+    check "rg's permission error is passed through" "yes" "$(contains "$ERR" "Permission denied")"
+    check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
+fi
+
+echo "== 10. mktemp fails: exit 2, not the findings code 1 =="
+OUT=$(TMPDIR="$T/no-such-tmpdir" bash "$SCRIPT" "$T/clean" 2>"$T/mktemp.err"); RC=$?
+ERR=$(<"$T/mktemp.err")
+check "failing mktemp exits 2" "2" "$RC"
+check "message says cannot scan" "yes" "$(contains "$ERR" "cannot scan")"
+check "message names the temporary file" "yes" "$(contains "$ERR" "temporary file")"
+check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
+
+echo "== 11. rg stderr longer than the cap: first lines shown, rest counted =="
+make_rg_stub "$T/rgmany" 2 "" "$(printf 'rg-stub: denied %d\n' $(seq 1 25))"
+OUT=$(PATH="$T/rgmany:$PATH" bash "$SCRIPT" "$T/clean" 2>"$T/rgmany.err"); RC=$?
+ERR=$(<"$T/rgmany.err")
+check "long rg stderr exits 2" "2" "$RC"
+check "first stderr line shown" "yes" "$(contains "$ERR" "rg-stub: denied 1")"
+check "line past the cap not shown" "no" "$(contains "$ERR" "rg-stub: denied 21")"
+check "omitted lines counted" "yes" "$(contains "$ERR" "5 more line(s)")"
 
 echo
 echo "PASS: $PASS  FAIL: $FAIL"
