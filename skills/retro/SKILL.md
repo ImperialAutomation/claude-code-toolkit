@@ -389,10 +389,13 @@ Mandatory for every toolkit candidate and every permission-friction remedy, befo
 anything is proposed. The same idea is often already filed: a retro that proposes
 four hook changes which all exist as open issues has produced only duplicates.
 
-Find the toolkit repo root by resolving the `~/.claude/skills` symlink
-(`readlink -f ~/.claude/skills`, then its parent directory). If `~/.claude/skills`
-is not a symlink, ask the user for the toolkit repo path. Then read its GitHub slug
-from the remote:
+Find the toolkit repo root with `~/.claude/bin/toolkit-root.sh` (the parent
+directory of the resolved `~/.claude/skills` symlink). If it fails, or there is
+no `<toolkit-root>/docs/escalation-list.md` under the root it prints (a plain
+`~/.claude/skills` directory gives `~/.claude`; check with the Read tool, not
+`test -L` or `readlink`, which prompt), ask the user for the toolkit repo path; auto mode asks nothing and
+lists each toolkit candidate as a proposal labelled `toolkit root unknown`.
+Then read its GitHub slug from the remote:
 
 ```bash
 git -C <toolkit-repo-root> remote get-url origin
@@ -643,8 +646,8 @@ and listed as a proposal.
 **Also skipped, per artefact**, and listed as a proposal:
 
 - **An escalation category.** Read the categories in
-  `<toolkit-root>/docs/escalation-list.md` (`<toolkit-root>` as in Phase 3b, the
-  parent of `readlink -f ~/.claude/skills`; auto mode never asks for the path).
+  `<toolkit-root>/docs/escalation-list.md` (`<toolkit-root>` as in Phase 3b,
+  printed by `~/.claude/bin/toolkit-root.sh`; auto mode never asks for the path).
   When the list cannot be read, apply nothing: every artefact is a proposal
   with the reason `escalation list unreadable at <path>`. An artefact that falls
   in one is a question for a human, not for this run: a change to `rules/` or

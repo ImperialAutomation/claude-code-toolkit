@@ -325,7 +325,7 @@ into FAILED. Skip it after an ESCALATED or FAILED round.
 ## Escalation
 
 The categories are in `<toolkit-root>/docs/escalation-list.md`, where
-`<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`
+`<toolkit-root>` is what `~/.claude/bin/toolkit-root.sh` prints
 (the fix round runs in a project repo, where a bare `docs/` path does not
 resolve). When the list cannot be read, decide nothing and report FAILED with
 the path.
