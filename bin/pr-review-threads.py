@@ -69,8 +69,9 @@ rework.md) never reads it as review input. The outcome fixes the text:
      "reply_url": "...", "resolved": true}
 
 pre-merge-post.py calls reply() of this module with reopen=True for such a
-rejected thread: after the reply the thread is unresolved (stage
-"unresolve"), so the disagreement is open again for the next round.
+rejected thread: the thread is unresolved (stage "unresolve") before the
+reply, so the disagreement is open again for the next round, and a failure
+of either step never hides the thread from list --rejected.
 
 A GitHub failure prints {"status": "failed", "stage": "list|reply|resolve",
 "error": "...", "reply_posted": false|true} on stdout ("reply_url" too when
@@ -285,16 +286,20 @@ def list_threads(run, repo, pr, rejected=False):
 
 def reply(run, thread, text, resolve=False, reopen=False):
     """Reply on a thread with the marker; resolve it after when asked, or
-    unresolve it (reopen, a rejected thread a re-review re-raises, #444)."""
+    unresolve it first (reopen, a rejected thread a re-review re-raises, #444).
+
+    reopen unresolves before the reply: a failed unresolve posts nothing, so
+    the thread keeps its `rejected:` reply last and list --rejected still finds
+    it; a failed reply leaves it open, where list finds it too."""
     if resolve and reopen:
         raise Usage("resolve and reopen exclude each other")
+    if reopen:
+        graphql(run, STAGE_UNRESOLVE, UNRESOLVE_MUTATION, {"thread": thread})
     data = graphql(run, STAGE_REPLY, REPLY_MUTATION, {"thread": thread, "body": marked(text)})
     url = (((data.get("addPullRequestReviewThreadReply") or {}).get("comment")) or {}).get("url", "")
-    after = (STAGE_RESOLVE, RESOLVE_MUTATION) if resolve else (
-        (STAGE_UNRESOLVE, UNRESOLVE_MUTATION) if reopen else None)
-    if after:
+    if resolve:
         try:
-            graphql(run, after[0], after[1], {"thread": thread})
+            graphql(run, STAGE_RESOLVE, RESOLVE_MUTATION, {"thread": thread})
         except ThreadsFailed as exc:
             exc.reply_url = url
             raise

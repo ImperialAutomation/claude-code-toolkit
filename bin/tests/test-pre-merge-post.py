@@ -396,12 +396,12 @@ check("rejected thread: no new inline comment for its finding",
       not any("still off" in c.get("body", "") for c in review.get("comments", [])))
 check("rejected thread: the finding is a reply on the rejected thread",
       any(v["thread"] == "PRRT_rejected" and "still off" in v["body"] for v in reply_vars))
-check("rejected thread: it is unresolved after the reply; an open thread is not",
+check("rejected thread: it is unresolved; an open thread is not",
       unresolves == ["PRRT_rejected"])
 calls_seq = [c["input"]["query"] for c in calls() if c["args"][:2] == ["api", "graphql"]]
-check("rejected thread: the unresolve follows its reply",
+check("rejected thread: the unresolve comes before its reply",
       [i for i, q in enumerate(calls_seq) if "unresolveReviewThread" in q][0]
-      > [i for i, q in enumerate(calls_seq) if "addPullRequestReviewThreadReply" in q][0])
+      < [i for i, q in enumerate(calls_seq) if "addPullRequestReviewThreadReply" in q][0])
 check("rejected thread: the review body lists it as reopened",
       "PRRT_rejected" in review.get("body", "") and "reopened" in review.get("body", ""))
 
@@ -410,6 +410,8 @@ r, out = run(gates(correctness_findings=[dict(finding(line=12, path="a.py"), thr
 check("rejected thread: an unresolve error is exit 3, stage thread, review posted",
       r.returncode == 3 and out.get("stage") == "thread" and out.get("review_posted") is True
       and "PRRT_rejected" in out.get("error", ""))
+check("rejected thread: a failed unresolve posts no reply and lists none",
+      graphql_calls("addPullRequestReviewThreadReply") == [] and out.get("thread_replies") == [])
 
 r, out = run(gates(correctness_findings=[dict(finding(line=2), thread="")]), human=False)
 check("an empty thread id: exit 2, nothing posted", r.returncode == 2 and calls() == [])

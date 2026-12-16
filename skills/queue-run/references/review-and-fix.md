@@ -389,15 +389,24 @@ The caller measures the fix sub-agent's tokens, then:
 
 **Second thread round** (#444, D1). A re-review `APPROVE` can open new
 review-app threads, or reopen a rejected one (D2). List the open threads as
-in Step 4c step 3 (`pr-review-threads.py list`, the threads with
-`"app_thread": true`):
+in Step 4c step 3 (`pr-review-threads.py list`) and count the **unanswered**
+ones: `"app_thread": true`, and the last comment is not the queue runner's
+`left: see decision card` reply (the body `<!-- queue-runner -->`, a
+newline, then that text). A `left` thread of the earlier round is already on
+the decision card and gets no new reply, so it alone starts no round; it
+still gives the release its note.
 
 - at least one: spawn the Fix round once more with `<comments>` = the
-  re-review's `REVIEW_URL` (the second thread round). On `FIXED`, #430 D2
-  decides one final re-review: only on `OUTSIDE_THREADS: yes` or `TESTS:
-  red`. Its verdict is the final one, and the loop answers no thread it
-  opens: a review-app thread still open after it is a `needs-human`
-  release with the decision card (reason `review-app thread open`).
+  re-review's `REVIEW_URL` (the second thread round). After it, the caller
+  reads the issue's labels as in Step 5: `needs-human` there now comes from
+  this round and counts as its `ESCALATED`. On `FIXED`, #430 D2 decides one
+  final re-review: only on `OUTSIDE_THREADS: yes` or `TESTS: red`. Its
+  verdict is the final one, and the loop answers no thread it opens. After
+  a final re-review `APPROVE`, list the threads once more (into
+  `/tmp/<project>-queue-threads-<N>-3.json`) and count the unanswered ones
+  as above: at least one is a `needs-human` release with the decision card
+  (reason `review-app thread open`); a failed list (exit 3) is a release
+  with a note holding the list error.
 - none: the re-review `APPROVE` is the final verdict.
 - the list fails (exit 3): no second thread round; the release takes a note
   with the list error, as after a first review.

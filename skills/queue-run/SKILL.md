@@ -295,14 +295,19 @@ never the issue sub-agent's plan or report (#288, D1).
 4. Any other first review: no fix round. `HUMAN` wins over `BLOCKING` (D4):
    no fix round even when the review lists HIGH findings.
 5. Re-review `APPROVE` (after step 2 or 3): the **second thread round**
-   (#444, D1, "After the fix round" in `review-and-fix.md`). Count the open
-   review-app threads as in step 3, into
-   `/tmp/<project>-queue-threads-<N>-2.json`. At least one: spawn the Fix
+   (#444, D1, "After the fix round" in `review-and-fix.md`). List the
+   threads as in step 3, into `/tmp/<project>-queue-threads-<N>-2.json`,
+   and count the unanswered review-app threads (a thread whose last comment
+   is the runner's `left` reply does not count). At least one: spawn the Fix
    round with `<comments>` = the re-review's `REVIEW_URL`, measured into
-   `-fix-2`; on `FIXED`, a final re-review (into `-review-3`) only on
-   `OUTSIDE_THREADS: yes` or `TESTS: red`. None: the re-review `APPROVE`
-   is final. A failed list: no second thread round, and the release takes
-   a note. At most one second thread round per iteration; a re-review
+   `-fix-2`, then read the labels as in Step 5 (`needs-human` now counts as
+   its `ESCALATED`); on `FIXED`, a final re-review (into `-review-3`) only on
+   `OUTSIDE_THREADS: yes` or `TESTS: red`. After a final re-review
+   `APPROVE`, list and count once more, into
+   `/tmp/<project>-queue-threads-<N>-3.json`: the loop answers none of
+   them, so any count or a failed list goes to Step 5 as an open thread.
+   None: the re-review `APPROVE` is final. A failed list: no second thread
+   round, and the release takes a note. At most one second thread round per iteration; a re-review
    `BLOCKING`, `HUMAN` or not posted gets none (D3).
 
 While a sub-agent of this step runs, the "Sub-agent running" rule of
@@ -356,7 +361,10 @@ in the note.
 After a second thread round (Step 4c step 5) the fix-round rows read the
 last fix round's report and the last re-review: the second thread round and
 its final re-review, or the re-review it followed when D2 asked for none. A
-`left` finding or failed reply of the earlier round still gives a note.
+`left` finding or failed reply of the earlier round still gives a note, and
+so does an unanswered review-app thread, or a failed list, of the list after
+the final re-review (Step 4c step 5): "a review-app thread still open" below
+covers it, since the THREADS line predates that re-review.
 
 | Review outcome (Step 4c) | Release |
 |---|---|
@@ -365,7 +373,7 @@ its final re-review, or the re-review it followed when D2 asked for none. A
 | First review `HUMAN` (question, options and recommendation are in the review) | `release <N> pr <url> <note>` |
 | First review not posted | `release <N> pr <url> <note>`, the error in the note |
 | Fix round (thread round included) `ESCALATED`, `FAILED` or no report | `release <N> pr <url> <note>` |
-| Fix round (thread round included) `FIXED` with a `left` finding (`left (scope)` included) or a failed thread reply (THREADS `failed` is not `none`), or a review-app thread still open (THREADS `open` above 0, also without a `left` line), or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
+| Fix round (thread round included) `FIXED` with a `left` finding (`left (scope)` included) or a failed thread reply (THREADS `failed` is not `none`), or a review-app thread still open (THREADS `open` above 0, also without a `left` line; or, after a final re-review of a second thread round, its thread list counts one or fails), or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
 | Fix round (thread round included) `FIXED`, and a re-review `APPROVE` or none (a thread round without one, D2) | `release <N> pr <url>` |
 
 These releases also pass, before `release`, each run log option that has a

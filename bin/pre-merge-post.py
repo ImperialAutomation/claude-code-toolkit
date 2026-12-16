@@ -37,7 +37,7 @@ What one run does:
      to the other threads.
      The threads are read with `list --rejected` (#444): a finding whose
      thread is a resolved review-app thread the queue runner rejected gets
-     the same reply there, and the thread is then unresolved, so the next
+     the same reply there, the thread unresolved first, so the next
      round sees the disagreement; the body lists it as reopened.
      A finding with "followup" (#379, out of the PR's scope) gets neither an
      inline comment nor a thread reply: the body lists it under "Out of
@@ -384,8 +384,6 @@ def post(repo, pr, issues, result, report, decisions, gates):
         try:
             reply_urls.append(T.reply(run_thread, thread, text, reopen=reopen)["reply_url"])
         except (T.ThreadsFailed, PostFailed) as exc:
-            if getattr(exc, "reply_url", None):
-                reply_urls.append(exc.reply_url)
             reply_errors.append(f"thread {thread}: {exc.error}")
     if reply_errors:
         raise PostFailed(STAGE_THREAD, " | ".join(reply_errors), review=review,

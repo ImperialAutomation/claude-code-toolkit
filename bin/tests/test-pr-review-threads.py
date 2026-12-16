@@ -15,7 +15,7 @@ page, with each comment's author_type and the thread's app_thread (#430); each r
 resolve for fixed, followup and rejected --resolve only; --app goes through the token script; usage errors
 send nothing; failures are a JSON result with exit 3; list --rejected adds the
 resolved review-app threads the runner rejected, and reply(reopen=True)
-unresolves a thread after the reply (#444).
+unresolves a thread before the reply (#444).
 
 When adding a case, check it actually constrains the script: break the rule
 in pr-review-threads.py, confirm THIS test goes red, then revert.
@@ -382,9 +382,9 @@ def fake_run(stage, payload):
 
 
 res = T.reply(fake_run, "PRRT_rejected", "Still applies", reopen=True)
-check("reopen: the reply goes out first, then the thread is unresolved",
-      [s for s, _ in sent] == [T.STAGE_REPLY, T.STAGE_UNRESOLVE]
-      and "unresolveReviewThread" in sent[1][1])
+check("reopen: the thread is unresolved first, then the reply goes out",
+      [s for s, _ in sent] == [T.STAGE_UNRESOLVE, T.STAGE_REPLY]
+      and "unresolveReviewThread" in sent[0][1])
 check("reopen: the result says reopened and not resolved",
       res.get("reopened") is True and res.get("resolved") is False)
 sent.clear()
@@ -399,12 +399,15 @@ def failing_unresolve(stage, payload):
     return fake_run(stage, payload)
 
 
+sent.clear()
 try:
     T.reply(failing_unresolve, "PRRT_rejected", "Still applies", reopen=True)
-    check("reopen failure raises ThreadsFailed with the reply url", False)
+    check("reopen failure raises ThreadsFailed before any reply", False)
 except T.ThreadsFailed as exc:
-    check("reopen failure raises ThreadsFailed with the reply url",
-          exc.stage == T.STAGE_UNRESOLVE and exc.reply_url == "u")
+    # No reply posted: the thread keeps its rejected: reply last, so
+    # list --rejected still finds it in a later round.
+    check("reopen failure raises ThreadsFailed before any reply",
+          exc.stage == T.STAGE_UNRESOLVE and sent == [])
 
 # --- CLI --------------------------------------------------------------------------------
 
