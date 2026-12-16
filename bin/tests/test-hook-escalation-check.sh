@@ -137,6 +137,10 @@ check "deny names the category" "yes" "$(contains "$OUT" "global")"
 check "deny tells to add needs-human" "yes" "$(contains "$OUT" "needs-human")"
 check "deny tells to post the question as a comment" "yes" "$(contains "$OUT" "comment")"
 check "deny names the issue" "yes" "$(contains "$OUT" "#7")"
+# A bare docs/ path resolves against the project, not the toolkit (#434, #442).
+check "deny names the list under the toolkit root" "yes" "$(contains "$OUT" "<toolkit-root>/docs/escalation-list.md")"
+check "deny says how the toolkit root resolves" "yes" "$(contains "$OUT" "readlink -f ~/.claude/skills")"
+check "deny does not name the bare list path" "no" "$(contains "$OUT" "(docs/escalation-list.md")"
 check "gh was asked for the labels of #7" "yes" "$(contains "$(cat "$STUB/calls")" "issue view 7")"
 check "gh ran in the --repo worktree" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
 

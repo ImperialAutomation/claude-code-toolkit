@@ -173,7 +173,7 @@ done <<< "$CHECK_OUT"
 
 if [[ -n "$BLOCKED_HITS" ]]; then
     {
-        echo "BLOCKED by $NAME: escalation required (docs/escalation-list.md)."
+        echo "BLOCKED by $NAME: escalation required (<toolkit-root>/docs/escalation-list.md, where <toolkit-root> is the parent directory of \`readlink -f ~/.claude/skills\`)."
         echo "This is an autonomous run ($WIP_LIST has $WIP_LABEL) and the diff hits categories without approval: $BLOCKED_KEYS"
         printf '%s' "$BLOCKED_HITS"
         echo "Do not open the PR and do not work around this check. Post a comment on $WIP_LIST holding the question, the options and your recommendation, add the needs-human label (gh issue edit <n> --add-label needs-human), and stop. A human approves a category by adding the approved:<category> label to the issue."
