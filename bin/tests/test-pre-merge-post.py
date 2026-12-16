@@ -77,6 +77,10 @@ if args[:2] == ["api", "graphql"]:
         print(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
             "pageInfo": {"hasNextPage": False, "endCursor": None},
             "nodes": json.loads((stub / "threads.json").read_text())}}}}}))
+    elif "unresolveReviewThread" in q:
+        if fail == "unresolve":
+            print("gh: Resource not accessible by integration (HTTP 403)", file=sys.stderr); sys.exit(1)
+        print(json.dumps({"data": {"unresolveReviewThread": {"thread": {"isResolved": False}}}}))
     elif "addPullRequestReviewThreadReply" in q:
         thread = (body or {}).get("variables", {}).get("thread")
         if fail == "thread" or thread == os.environ.get("STUB_FAIL_THREAD"):
@@ -133,7 +137,14 @@ PAGE2 = [{"filename": "a.py", "patch": "@@ -10,2 +10,3 @@\n ctx\n+new\n ctx2"},
     {"id": "PRRT_outdated", "isResolved": False, "isOutdated": True, "path": "a.py",
      "line": None, "originalLine": 9, "comments": {"nodes": []}},
     {"id": "PRRT_resolved", "isResolved": True, "isOutdated": False, "path": "a.py",
-     "line": 11, "originalLine": 11, "comments": {"nodes": []}}]))
+     "line": 11, "originalLine": 11, "comments": {"nodes": []}},
+    # A review-app thread the queue runner rejected and resolved (#444, D2).
+    {"id": "PRRT_rejected", "isResolved": True, "isOutdated": False, "path": "a.py",
+     "line": 12, "originalLine": 12, "comments": {"nodes": [
+         {"databaseId": 1, "url": "u1", "body": "**Correctness**: x",
+          "author": {"__typename": "Bot", "login": "review-app"}},
+         {"databaseId": 2, "url": "u2", "body": "<!-- queue-runner -->\nrejected: by design",
+          "author": {"__typename": "User", "login": "jan"}}]}}]))
 MARKER = "<!-- queue-runner -->"
 
 REPORT = "## Pre-Merge Quality Gate\n\nthe Phase 9 report\n"
@@ -369,6 +380,36 @@ check("the replies go out after the review",
       "reply" in kinds and kinds.index("review") < kinds.index("reply"))
 check("output lists the reply urls",
       out.get("thread_replies") == ["https://github.com/owner/repo/pull/42#discussion_r555"] * 2)
+
+print("--- findings on a rejected, resolved thread (#444) ---")
+r, out = run(gates(
+    correctness_findings=[dict(finding(line=12, path="a.py", summary="still off"),
+                               thread="PRRT_rejected"),
+                          dict(finding(line=2, summary="off by one"), thread="PRRT_open")]),
+    human=False)
+rc = review_calls()
+review = rc[0]["input"] if len(rc) == 1 else {}
+reply_vars = [c["input"]["variables"] for c in graphql_calls("addPullRequestReviewThreadReply")]
+unresolves = [c["input"]["variables"]["thread"] for c in graphql_calls("unresolveReviewThread")]
+check("rejected thread: exit 0, posted", r.returncode == 0 and out.get("status") == "posted")
+check("rejected thread: no new inline comment for its finding",
+      not any("still off" in c.get("body", "") for c in review.get("comments", [])))
+check("rejected thread: the finding is a reply on the rejected thread",
+      any(v["thread"] == "PRRT_rejected" and "still off" in v["body"] for v in reply_vars))
+check("rejected thread: it is unresolved after the reply; an open thread is not",
+      unresolves == ["PRRT_rejected"])
+calls_seq = [c["input"]["query"] for c in calls() if c["args"][:2] == ["api", "graphql"]]
+check("rejected thread: the unresolve follows its reply",
+      [i for i, q in enumerate(calls_seq) if "unresolveReviewThread" in q][0]
+      > [i for i, q in enumerate(calls_seq) if "addPullRequestReviewThreadReply" in q][0])
+check("rejected thread: the review body lists it as reopened",
+      "PRRT_rejected" in review.get("body", "") and "reopened" in review.get("body", ""))
+
+r, out = run(gates(correctness_findings=[dict(finding(line=12, path="a.py"), thread="PRRT_rejected")]),
+             human=False, env_extra={"STUB_FAIL": "unresolve"})
+check("rejected thread: an unresolve error is exit 3, stage thread, review posted",
+      r.returncode == 3 and out.get("stage") == "thread" and out.get("review_posted") is True
+      and "PRRT_rejected" in out.get("error", ""))
 
 r, out = run(gates(correctness_findings=[dict(finding(line=2), thread="")]), human=False)
 check("an empty thread id: exit 2, nothing posted", r.returncode == 2 and calls() == [])
