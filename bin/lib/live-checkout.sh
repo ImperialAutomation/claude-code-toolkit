@@ -23,6 +23,21 @@
 #
 # worktree_list and main_worktree_root are the shared parsers of
 # `git worktree list --porcelain` for every script that needs one.
+#
+# Every git call here runs through lc_git, with the git environment cleared:
+# an exported GIT_DIR, GIT_COMMON_DIR or the like would otherwise make git
+# describe that repository instead of the directory asked about, and a guard
+# built on the answer could fail open (#372). The caller's own environment is
+# left as it is. When the environment cannot be cleared, the git call fails and
+# the functions answer as for a directory outside any repository.
+
+# shellcheck source=bin/lib/git-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/git-env.sh"
+
+# Run git with the git environment cleared, in a subshell of its own.
+lc_git() {
+    ( git_env_isolate && exec git "$@" )
+}
 
 # Print the live checkout's absolute top level, or nothing when there is none.
 live_checkout_root() {
@@ -30,7 +45,7 @@ live_checkout_root() {
 
     [[ -L "$link" ]] || return 0
     target=$(readlink -f "$link" 2>/dev/null) || return 0
-    root=$(git -C "$(dirname "$target")" rev-parse --show-toplevel 2>/dev/null) || return 0
+    root=$(lc_git -C "$(dirname "$target")" rev-parse --show-toplevel 2>/dev/null) || return 0
     [[ "$root" == "$(dirname "$target")" ]] || return 0
 
     # Only the main worktree counts: a symlink pointing into a linked worktree
@@ -47,7 +62,7 @@ live_checkout_root() {
 # <prunable> is "prunable" (registered, but its directory is gone) or empty.
 # --porcelain is git's stable machine format; this is its one parser.
 worktree_list() { # [dir]
-    git -C "${1:-.}" worktree list --porcelain 2>/dev/null | awk '
+    lc_git -C "${1:-.}" worktree list --porcelain 2>/dev/null | awk '
         function out() { if (p != "") print p "\t" b "\t" l "\t" r }
         /^worktree /            { out(); p = substr($0, 10); b = ""; l = ""; r = "" }
         /^branch refs\/heads\// { b = substr($0, 19) }
@@ -76,7 +91,7 @@ is_live_repo() { # [dir]
 # the origin/ prefix, or fail when the remote advertises none.
 origin_head_branch() { # dir
     local head
-    head=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
+    head=$(lc_git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
     printf '%s\n' "${head#origin/}"
 }
 
