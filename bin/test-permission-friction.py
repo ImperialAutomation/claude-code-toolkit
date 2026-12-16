@@ -321,6 +321,45 @@ check(
 )
 
 
+# --- the gh text-substitution deny (issue #217) ---
+# `gh issue|pr ... --body/--comment/--title` with `$(...)` or a backtick is
+# denied with a --body-file hint. Before #217 it landed in the generic
+# command-substitution bucket as friction; now it is a hook deny.
+
+for gh_command in (
+    'gh issue comment 1 --body "a `b` c"',
+    'gh issue close 1 --comment "$(cat f)"',
+    'gh pr create -b "$(cat f)" --title x',
+):
+    check(
+        f"is_hook_denied: gh text substitution is a hook deny: {gh_command}",
+        pf.is_hook_denied(gh_command) == pf.REASON_HOOK_DENY_GH_TEXT_SUBSTITUTION,
+    )
+    check(
+        f"classify_command: reported as a hook deny, not substitution friction: {gh_command}",
+        pf.classify_command(gh_command, _HOOK_ALLOW, _DENY)
+        == (False, pf.REASON_HOOK_DENY_GH_TEXT_SUBSTITUTION, None),
+    )
+
+check(
+    "is_hook_denied: the gh text-substitution deny is registered in HOOK_DENY_REASONS",
+    pf.REASON_HOOK_DENY_GH_TEXT_SUBSTITUTION in pf.HOOK_DENY_REASONS,
+)
+
+check(
+    "is_hook_denied: a plain gh --body is no hook deny",
+    pf.is_hook_denied('gh issue comment 1 --body "plain"') is None,
+)
+
+# main() checks the gh text deny before the cd chain, so a command that is both
+# reports the gh deny: that is the message the agent saw.
+check(
+    "is_hook_denied: the gh text deny outranks the cd-chain deny",
+    pf.is_hook_denied('cd backend && gh issue comment 1 --body "$(cat f)"')
+    == pf.REASON_HOOK_DENY_GH_TEXT_SUBSTITUTION,
+)
+
+
 # --- the sed in-place edit deny (issue #210) ---
 # sed -i is denied with an Edit hint. It is a hook deny, not friction, and it
 # outranks the sed-read deny because main() checks it first.

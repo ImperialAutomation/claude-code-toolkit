@@ -1484,6 +1484,213 @@ def command_has_cd_prefix_chain(command):
     return False
 
 
+# --- gh text flags with command substitution ----------------------------------
+# `gh issue comment N --body "... `code` ..."`: a backtick inside double quotes
+# is real command substitution, so the shell runs the quoted text and the
+# posted comment silently loses it. `--comment "$(cat f)"` (gh close has no
+# --comment-file) defeats first-token matching and prompts. Both have a file
+# route, so they are denied with that route as the hint.
+#
+# Only `gh issue` and `gh pr`: elsewhere the short flags mean something else
+# (`gh api -t` is a Go template). The check is on the token content, so a
+# substitution inside single quotes is denied too: it prompts anyway, and the
+# file route works for it just the same.
+
+GH_TEXT_BODY = "body"
+GH_TEXT_TITLE = "title"
+GH_TEXT_CLOSE_COMMENT = "close-comment"
+# Not a flag: the gh command runs inside a wrapper whose inner command, run
+# bare, acts as another identity (gh-app-token.sh), so the hint keeps it.
+GH_TEXT_KEEP_WRAPPER = "keep-wrapper"
+
+GH_TEXT_COMMAND_GROUPS = frozenset({"issue", "pr"})
+# Subcommands whose --comment has no file form (no --comment-file, no
+# --body-file): the route is a separate `gh ... comment --body-file` first.
+GH_SPLIT_COMMENT_SUBCOMMANDS = frozenset({"close", "reopen"})
+GH_BODY_FLAGS = frozenset({"--body", "-b"})
+GH_COMMENT_FLAGS = frozenset({"--comment", "-c"})
+# `gh pr merge -t` is --subject.
+GH_TITLE_FLAGS = frozenset({"--title", "-t", "--subject"})
+# Group-level flag of `gh issue|pr` that takes a value and may stand before
+# the subcommand (`gh pr -R o/r close 1`).
+GH_REPO_FLAGS = frozenset({"--repo", "-R"})
+# Subcommands where a text flag's spelling means something else: a branch or
+# base (`gh pr checkout -b`, `gh issue develop -b`), a boolean (`gh issue|pr
+# view -c` is --comments, `gh issue develop -c` is --checkout, `gh pr status -c` is --conflict-status, `gh pr review
+# -c/--comment` picks the review type) or a Go template (`-t` is --template on
+# list, view, status and checks).
+GH_NON_TEXT_FLAGS = {
+    "checkout": frozenset({"-b"}),
+    "develop": frozenset({"-b", "-c"}),
+    "view": frozenset({"-c", "-t"}),
+    "list": frozenset({"-t"}),
+    "status": frozenset({"-c", "-t"}),
+    "checks": frozenset({"-t"}),
+    "review": frozenset({"-c", "--comment"}),
+}
+# ~/.claude/bin/gh-save.sh <outfile> <gh-args...> runs `gh <gh-args...>`.
+GH_SAVE_WRAPPER = "gh-save.sh"
+GH_SAVE_GH_ARGS_START = 2
+
+
+def _gh_flag_values(args):
+    """Yield (flag, value) for every `--flag value`, `-f value`,
+    `--flag=value`, `-fvalue` and `-f=value` in `args`. A group of short
+    flags (`-dt value`, booleans then a value flag) also yields its last flag
+    with the next token. A flag without a following value yields nothing."""
+    for index, token in enumerate(args):
+        if token.startswith("--"):
+            if "=" in token:
+                flag, value = token.split("=", 1)
+                yield flag, value
+            elif index + 1 < len(args):
+                yield token, args[index + 1]
+        elif token.startswith("-") and len(token) > 2:
+            value = token[2:]
+            yield token[:2], value[1:] if value.startswith("=") else value
+            if token[1:].isalpha() and index + 1 < len(args):
+                yield "-" + token[-1], args[index + 1]
+        elif token.startswith("-") and index + 1 < len(args):
+            yield token, args[index + 1]
+
+
+def _gh_subcommand(args):
+    """The subcommand of `gh issue|pr <args>`: the first positional token,
+    skipping group-level flags (and the value of --repo/-R); None when absent."""
+    skip_value = False
+    for token in args:
+        if skip_value:
+            skip_value = False
+        elif token in GH_REPO_FLAGS:
+            skip_value = True
+        elif not token.startswith("-"):
+            return token
+    return None
+
+
+def _unwrap_command(segment_tokens):
+    """The command a segment runs, after the prefixes the hook sees through
+    and through any command-running wrappers; None for a malformed wrapper.
+    A gh-save.sh call is returned as the gh command it runs."""
+    _, command = strip_command_prefixes(segment_tokens)
+    if command and command_running_wrapper(command[0]):
+        call = _innermost_wrapper_call(command)
+        if call.inner is None:
+            return None
+        _, command = strip_command_prefixes(call.inner)
+    if (
+        command
+        and _is_allowed_bin_token(command[0])
+        and os.path.basename(os.path.normpath(command[0])) == GH_SAVE_WRAPPER
+    ):
+        return ["gh"] + command[GH_SAVE_GH_ARGS_START:]
+    return command
+
+
+def _gh_segment_substitution_kinds(command):
+    if (
+        len(command) < 3
+        or os.path.basename(command[0]) != "gh"
+        or command[1] not in GH_TEXT_COMMAND_GROUPS
+    ):
+        return set()
+
+    subcommand = _gh_subcommand(command[2:])
+    splits_comment = subcommand in GH_SPLIT_COMMENT_SUBCOMMANDS
+    non_text_flags = GH_NON_TEXT_FLAGS.get(subcommand, frozenset())
+    kinds = set()
+    for flag, value in _gh_flag_values(command[2:]):
+        # Not has_command_substitution: its bare-"$" clause is for segment
+        # tokenization, and a flag value of a literal `$` runs nothing.
+        if flag in non_text_flags or not ("$(" in value or "`" in value):
+            continue
+        if flag in GH_COMMENT_FLAGS and splits_comment:
+            kinds.add(GH_TEXT_CLOSE_COMMENT)
+        elif flag in GH_BODY_FLAGS or flag in GH_COMMENT_FLAGS:
+            kinds.add(GH_TEXT_BODY)
+        elif flag in GH_TITLE_FLAGS:
+            kinds.add(GH_TEXT_TITLE)
+    return kinds
+
+
+def gh_text_substitution_kinds(command):
+    """The GH_TEXT_* kinds of every `gh issue|pr` text flag (--body/-b,
+    --comment/-c, --title/-t) in `command` whose value contains `$(` or a
+    backtick; an empty set when there is none.
+
+    Seen through the same prefixes as approval and into command-running
+    wrappers (`gh-app-token.sh -- gh pr comment ...`). Never raises: on
+    unparseable input it returns an empty set and the caller falls through.
+    """
+    try:
+        segments = split_segments(command)
+    except ValueError:
+        return set()
+
+    kinds = set()
+    for tokens in segments:
+        unwrapped = _unwrap_command(tokens)
+        segment_kinds = _gh_segment_substitution_kinds(unwrapped) if unwrapped else set()
+        if segment_kinds and _names_identity_wrapper(tokens):
+            segment_kinds.add(GH_TEXT_KEEP_WRAPPER)
+        kinds |= segment_kinds
+    return kinds
+
+
+def _names_identity_wrapper(tokens):
+    """True when a segment runs its command through a wrapper whose inner
+    command, run bare, acts as another identity (bare_equivalent False)."""
+    return any(
+        not COMMAND_RUNNING_WRAPPERS[name].bare_equivalent
+        for name in map(command_running_wrapper, tokens)
+        if name
+    )
+
+
+GH_TEXT_HINTS = {
+    GH_TEXT_CLOSE_COMMENT: (
+        "Closing or reopening with a comment: there is no --comment-file, so "
+        "split it. Write the text with the Write tool to "
+        "/tmp/<project>-<purpose>-<nr>.md, then `gh issue comment N "
+        "--body-file <file>` followed by `gh issue close N` with the --reason "
+        "you meant, or `gh issue reopen N` (for a PR: `gh pr comment N "
+        "--body-file <file>`, then `gh pr close N` or `gh pr reopen N`)."
+    ),
+    GH_TEXT_BODY: (
+        "Write the text with the Write tool to /tmp/<project>-<purpose>-<nr>.md "
+        "and pass it with `--body-file <file>` instead of --body/-b/--comment."
+    ),
+    GH_TEXT_KEEP_WRAPPER: (
+        "Keep the wrapper on every command above (`gh-app-token.sh --repo "
+        "<owner/repo> -- gh ...`): run bare, gh acts as the user's own GitHub "
+        "account instead of the app."
+    ),
+    GH_TEXT_TITLE: (
+        "Write the title as literal text (`--title \"fix: x\"`), without `$(...)` "
+        "or backticks."
+    ),
+}
+
+
+def gh_text_substitution_reason(kinds):
+    """The deny message for the GH_TEXT_* `kinds` found in a command."""
+    hints = " ".join(
+        GH_TEXT_HINTS[kind]
+        for kind in (
+            GH_TEXT_CLOSE_COMMENT, GH_TEXT_BODY, GH_TEXT_TITLE, GH_TEXT_KEEP_WRAPPER
+        )
+        if kind in kinds
+    )
+    return (
+        "Hook: `$(...)` or a backtick in a gh --body/--comment/--title value is "
+        "denied. Unquoted or inside double quotes it is command substitution: "
+        "the shell runs it before gh sees the text (an unescaped backtick "
+        "silently drops that part of the posted text), and it defeats "
+        "permission matching. Single-quoted or escaped, the file route below "
+        "works just the same and needs no quoting at all. " + hints
+    )
+
+
 def is_segment_safe(segment_tokens, rules=NO_BASH_RULES):
     """A segment is safe if, after stripping cd/env prefixes, its first
     token is on ALLOWLIST or a ~/.claude/bin/ script — with no command
@@ -1730,6 +1937,20 @@ def main():
                     "anything else (an HTTP status, a container state, a "
                     "command's exit status) are not affected by this rule."
                 ),
+            }
+        }
+        print(json.dumps(output))
+        return 0
+
+    # Before the cd-chain check: `cd x && gh ... --body "$(cat f)"` needs the
+    # body-file route, and that hint fixes the cd as well once rewritten.
+    gh_kinds = gh_text_substitution_kinds(command)
+    if gh_kinds:
+        output = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": gh_text_substitution_reason(gh_kinds),
             }
         }
         print(json.dumps(output))
