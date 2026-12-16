@@ -276,8 +276,10 @@ never the issue sub-agent's plan or report (#288, D1).
    spawn the **Fix round** with `<comments>` = the review's `REVIEW_URL` (the
    thread round); measure it into `-fix`. On `FIXED`, a re-review (into
    `-review-2`) only when it reports `OUTSIDE_THREADS: yes` or `TESTS: red`
-   (#430, D2); otherwise the `APPROVE` stays the final verdict. None, or a
-   failed list (exit 3): no thread round.
+   (#430, D2); otherwise the `APPROVE` stays the final verdict. None: no
+   thread round. A failed list (exit 3): no thread round either, and the
+   release takes a note (Step 5), since unanswered review-app threads may
+   remain.
 4. Any other first review: no fix round. `HUMAN` wins over `BLOCKING` (D4):
    no fix round even when the review lists HIGH findings.
 
@@ -331,11 +333,12 @@ in the note.
 
 | Review outcome (Step 4c) | Release |
 |---|---|
+| First review `APPROVE`, thread list failed (exit 3) | `release <N> pr <url> <note>`, the list error in the note |
 | First review `APPROVE`, no thread round | `release <N> pr <url>` |
 | First review `HUMAN` (question, options and recommendation are in the review) | `release <N> pr <url> <note>` |
 | First review not posted | `release <N> pr <url> <note>`, the error in the note |
 | Fix round (thread round included) `ESCALATED`, `FAILED` or no report | `release <N> pr <url> <note>` |
-| Fix round (thread round included) `FIXED` with a `left` finding (`left (scope)` included) or a failed thread reply (THREADS `failed` is not `none`), or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
+| Fix round (thread round included) `FIXED` with a `left` finding (`left (scope)` included) or a failed thread reply (THREADS `failed` is not `none`), or a review-app thread still open (THREADS `open` above 0, also without a `left` line), or its re-review `BLOCKING`, `HUMAN` or not posted | `release <N> pr <url> <note>` |
 | Fix round (thread round included) `FIXED`, and a re-review `APPROVE` or none (a thread round without one, D2) | `release <N> pr <url>` |
 
 These releases also pass, before `release`, each run log option that has a
@@ -395,8 +398,9 @@ An issue that reached a PR names its review outcome in brackets after the PR,
 and its phase costs after the total: `; review out <x>` and, after a fix
 round, `, fix out <y>` (the `out` of that phase's `summary`), or
 `review tokens: unknown` / `fix tokens: unknown` for a phase that did not
-measure. After a fix round (thread round included) the brackets end with
-its thread counts (#430), from its THREADS line:
+measure. After a `FIXED` fix round (thread round included) the brackets end
+with its thread counts (#430), from its THREADS line; an `ESCALATED` or
+`FAILED` round has no THREADS line, so its variants below carry no counts:
 `threads <replied> replied, <resolved> resolved, <open> open`.
 
 - `queue: #<N> -> PR <url> [review: APPROVE] (in 0.0k / cw 95k / cr 1.47M / out 15k, 4 agents; review out 4k) [budget 3/10]`

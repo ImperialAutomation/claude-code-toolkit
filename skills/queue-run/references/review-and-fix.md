@@ -371,8 +371,9 @@ question decides whether the code should exist at all (#288, D4).
 Every question the loop leaves for the human on a PR sits in one PR comment,
 the decision card (#376). The loop session posts or updates it right before
 a release that adds `needs-human` after a review (Step 5, R5): a `HUMAN`
-verdict, a re-review that stays `BLOCKING`, a `left` finding, or a review
-that was not posted. A fix round `ESCALATED` or `FAILED` gets none: its
+verdict, a re-review that stays `BLOCKING`, a `left` finding, a review-app
+thread still open or a failed thread list (#430), or a review that was not
+posted. A fix round `ESCALATED` or `FAILED` gets none: its
 question is on the issue. The review stays where it is; the card links to it.
 
 `~/.claude/bin/queue-decision-card.py` renders and upserts it; its `--help`
@@ -381,7 +382,7 @@ is the full contract. Write the input with the Write tool to
 
 | Key | Value |
 |---|---|
-| `reason` | One line: `first review HUMAN`, `re-review BLOCKING`, `review not posted: <ERROR>`, `left finding` |
+| `reason` | One line: `first review HUMAN`, `re-review BLOCKING`, `review not posted: <ERROR>`, `left finding`, `thread list failed: <error>`, `review-app thread open` |
 | `review_url` | The `REVIEW_URL` of the last review, when there is one |
 | `questions` | One per `left` line of `ROUND`: `{"question": "<finding>: <question>", "options": [...], "recommendation": "..."}` |
 | `scope` | Each `left (scope)` line of `ROUND`, as `<finding>: <why unclear>`; the helper asks "fix in this PR (A) or a follow-up issue (B)" |
