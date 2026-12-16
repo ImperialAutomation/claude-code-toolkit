@@ -137,6 +137,10 @@ check "deny names the category" "yes" "$(contains "$OUT" "global")"
 check "deny tells to add needs-human" "yes" "$(contains "$OUT" "needs-human")"
 check "deny tells to post the question as a comment" "yes" "$(contains "$OUT" "comment")"
 check "deny names the issue" "yes" "$(contains "$OUT" "#7")"
+# A bare docs/ path resolves against the project, not the toolkit (#434, #442).
+check "deny names the list under the toolkit root" "yes" "$(contains "$OUT" "<toolkit-root>/docs/escalation-list.md")"
+check "deny says how the toolkit root resolves" "yes" "$(contains "$OUT" "readlink -f ~/.claude/skills")"
+check "deny does not name the bare list path" "no" "$(contains "${OUT//<toolkit-root>\/docs\/escalation-list.md/}" "docs/escalation-list.md")"
 check "gh was asked for the labels of #7" "yes" "$(contains "$(cat "$STUB/calls")" "issue view 7")"
 check "gh ran in the --repo worktree" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
 
@@ -204,6 +208,36 @@ run "$WRAP --body-file $BODY"
 check "no hit: allowed" "0" "$RC"
 check "no hit: quiet" "" "$OUT"
 
+# A chained wrapper is the wrapper (#434): its --repo is the worktree, not a
+# GitHub repo for gh. Run from $T, which is no repository, so a check that
+# fell back to the cwd could not pass.
+for sep in ';' '&&'; do
+    reset_stub
+    labels 7 agent-wip
+    run "grep -c x $BODY $sep $WRAP --body-file $BODY"
+    check "chained wrapper after '$sep', clean diff: allowed" "0" "$RC"
+    check "chained wrapper after '$sep': gh ran in the --repo worktree" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
+    check "chained wrapper after '$sep': --repo not passed to gh" "no" "$(contains "$(cat "$STUB/calls")" "--repo")"
+    # No space before the separator: it sits inside the match's first word.
+    reset_stub
+    labels 7 agent-wip
+    run "pwd$sep$WRAP --body-file $BODY"
+    check "glued 'pwd$sep' wrapper, clean diff: allowed" "0" "$RC"
+    check "glued 'pwd$sep' wrapper: gh ran in the --repo worktree" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
+    check "glued 'pwd$sep' wrapper: --repo not passed to gh" "no" "$(contains "$(cat "$STUB/calls")" "--repo")"
+done
+
+# A chained wrapper gets the full check: an unapproved hit in its --repo
+# worktree is denied by category, not because the check could not run.
+branch rules-chained rules/testing.md
+for cmd in "pwd ; $WRAP --body-file $BODY" "pwd&&$WRAP --body-file $BODY"; do
+    reset_stub
+    labels 7 agent-wip
+    run "$cmd"
+    check "chained wrapper '${cmd:0:6}', unapproved hit: denied" "2" "$RC"
+    check "chained wrapper '${cmd:0:6}': deny names the category" "yes" "$(contains "$OUT" "without approval: global")"
+done
+
 echo "== 8. gh pr create =="
 branch rules-gh rules/testing.md
 reset_stub
@@ -216,6 +250,12 @@ labels 7 agent-wip
 run "gh pr create -R owner/name --base main --title t --body-file $BODY" "$R"
 check "gh pr create -R: denied" "2" "$RC"
 check "-R is passed on to gh" "yes" "$(contains "$(cat "$STUB/calls")" "--repo owner/name")"
+reset_stub
+labels 7 agent-wip
+run "git fetch; gh pr create --repo owner/name --base main --title t --body-file $BODY" "$R"
+check "chained gh pr create --repo: denied" "2" "$RC"
+check "chained gh pr create: --repo is passed on to gh" "yes" "$(contains "$(cat "$STUB/calls")" "--repo owner/name")"
+check "chained gh pr create: gh ran in the cwd" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
 reset_stub
 labels 7 agent-wip
 run "gh pr create --base main --title t --body 'Closes #7'" "$R"

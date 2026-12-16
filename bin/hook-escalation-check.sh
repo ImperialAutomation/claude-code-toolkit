@@ -64,6 +64,13 @@ CWD=$(jq -r '.cwd // empty' <<< "$INPUT" 2>/dev/null) || CWD=""
 
 # The PR call and its arguments, from the matched command onward.
 PR_ARGS=$(grep -oE -- "${CMD_MATCH}.*" <<< "$COMMAND" | head -1)
+# A chained call matches from its separator on (`; git-push-pr-merge.sh ...`):
+# drop the separator, or the cut below leaves nothing of the PR command (#434).
+# A separator glued to a one-word command before it (`pwd&&git-push-pr-merge.sh`)
+# lies inside the match's first word: drop that word up to its last separator.
+FIRST_WORD="${PR_ARGS%%[[:space:]]*}"
+[[ "$FIRST_WORD" == *[\;\&\|]* ]] && PR_ARGS="${PR_ARGS#"${FIRST_WORD%[;&|]*}"}"
+PR_ARGS="${PR_ARGS#"${PR_ARGS%%[!;&|[:space:]]*}"}"
 IS_WRAPPER=false
 grep -qE 'git-push-pr-merge\.sh' <<< "${PR_ARGS%%[;&|]*}" && IS_WRAPPER=true
 
@@ -170,7 +177,7 @@ done <<< "$CHECK_OUT"
 
 if [[ -n "$BLOCKED_HITS" ]]; then
     {
-        echo "BLOCKED by $NAME: escalation required (docs/escalation-list.md)."
+        echo "BLOCKED by $NAME: escalation required (<toolkit-root>/docs/escalation-list.md, where <toolkit-root> is the parent directory of \`readlink -f ~/.claude/skills\`)."
         echo "This is an autonomous run ($WIP_LIST has $WIP_LABEL) and the diff hits categories without approval: $BLOCKED_KEYS"
         printf '%s' "$BLOCKED_HITS"
         echo "Do not open the PR and do not work around this check. Post a comment on $WIP_LIST holding the question, the options and your recommendation, add the needs-human label (gh issue edit <n> --add-label needs-human), and stop. A human approves a category by adding the approved:<category> label to the issue."
