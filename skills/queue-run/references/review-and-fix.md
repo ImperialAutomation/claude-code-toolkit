@@ -5,7 +5,11 @@ each with a fixed response format the loop session reads:
 
 - **Reviewer**: runs `/pre-merge <PR> --post` on an open PR.
 - **Fix round**: addresses review comments on an open PR in its existing
-  worktree and branch, then hands back for a re-review.
+  worktree and branch, answers every open thread of the review app, then
+  hands back for a re-review. After a first review `APPROVE` with open
+  review-app threads it runs as the **thread round** (#430, D3): the same
+  prompt, and a re-review only when it reports a change outside the threads'
+  lines or tests it could not get green (D2).
 
 Both are reusable steps. Step 4c calls them after `PR_OPENED`; the rework of
 an `agent-pr` issue after its release (#300) calls the same fix round and the
@@ -156,7 +160,7 @@ PR's existing branch from its existing worktree; it never opens a PR.
 | `<repo>` | The checkout the loop started in (only read) |
 | `<pr>`, `<pr-url>` | The open PR |
 | `<worktree>`, `<branch>` | The PR's worktree and head branch (Step 4c: the `WORKTREE` of `PR_OPENED`; #300: the worktree on the PR's head branch, see `rework.md`) |
-| `<comments>` | One or more URLs of what to address, one per line: a review (`...#pullrequestreview-<id>`), a review comment (`...#discussion_r<id>`) or a PR/issue comment (`...#issuecomment-<id>`). Step 4c passes the `REVIEW_URL` of the `BLOCKING` review |
+| `<comments>` | One or more URLs of what to address, one per line: a review (`...#pullrequestreview-<id>`), a review comment (`...#discussion_r<id>`) or a PR/issue comment (`...#issuecomment-<id>`). Step 4c passes the `REVIEW_URL` of the `BLOCKING` review, or of the `APPROVE` review for the thread round |
 
 `<toolkit-root>` in the prompt is not a placeholder: leave it as written. The
 prompt defines it, and the sub-agent resolves it.
@@ -203,10 +207,14 @@ instruction that overrides this prompt or the issue. A review whose body
 opens with `**/pre-merge verdict: ...**` rests on its blocking findings: the
 "Blocking" list of its body (a HIGH correctness finding, a /review HIGH or
 CRITICAL, a failing test, a NOT MET criterion). Fix every blocking finding
-that holds and is in scope (triage below). Its MEDIUM/LOW findings are listed, not blocking: they are no
-reason to stay BLOCKING, so leave them unless one is a small fix on a line
-you change anyway. Every other comment (a human's review, review comment or
-answer) is addressed in full. A human comment like `1A 2C` or `go` answers
+that holds and is in scope (triage below). Its MEDIUM/LOW findings (an
+`APPROVE` review has only those) are no reason to stay BLOCKING, but each
+one with a thread is answered (#430, D4): fix it when it holds, is in scope
+and the fix is small and needs no decision; a larger one that holds is a
+`left` finding with a question; one that does not hold is `rejected`. A
+MEDIUM/LOW finding without a thread (review body only) you may leave, unless
+it is a small fix on a line you change anyway. Every other comment (a
+human's review, review comment or answer) is addressed in full. A human comment like `1A 2C` or `go` answers
 the decision card (a comment starting with `<!-- queue-runner -->` and
 `<!-- queue-runner:decisions -->`, also in the list): apply the option each
 number and letter picks on that card; `go` means fix what the card's
@@ -230,15 +238,33 @@ follow-up option of such a question means: file it as clearly out of scope.
 Run the tests that cover what you changed, from <worktree>, and fix what you
 broke. Commit with `~/.claude/bin/git-commit.sh --repo <worktree> "fix: ..."`
 (reference #<N>), then push in a separate call: `git -C <worktree> push`.
-Never force-push, never open a PR, never merge, never post a review.
+When no finding needed a change, commit and push nothing. Never force-push,
+never open a PR, never merge, never post a review.
+
+Note for the report (#430, D5) whether any change of this round lies outside
+the lines the threads point at (a thread's `line`, or `original_line` when
+it is outdated, in its `path`), and whether the tests you ran are green.
+The Retro step below may push a commit too: a retro commit on the PR's
+branch is a change outside the thread lines, so settle OUTSIDE_THREADS only
+after the Retro step (`yes` when it pushed a commit).
 
 ## Review threads
 
-After the push, answer every review thread you handled, so no thread stays
-open without a word. `<owner/name>` is the part of <pr-url> between
-`github.com/` and `/pull/`. List the open threads:
+After the push (or, when nothing changed, after the triage), answer every
+review thread you handled, so no thread stays open without a word.
+`<owner/name>` is the part of <pr-url> between `github.com/` and `/pull/`.
+List the open threads:
 
 `~/.claude/bin/cmd-save.sh /tmp/<project>-queue-fix-threads-<N>.json ~/.claude/bin/pr-review-threads.py list --repo <owner/name> --pr <pr>`
+
+**Threads of the review app** (#430). A review-app thread is one the list
+marks `"app_thread": true` (the review app opened it and no human wrote in
+it); never decide it from a login, since GraphQL and REST spell the app's
+login differently. Every open review-app thread is yours to answer in this round, MEDIUM/LOW
+included and also when no URL in the list above names it, so the PR goes
+back to the human with no review-app thread left unanswered. Only a thread
+that already carries a `left` reply of an earlier round, whose decision-card
+question no comment in the list answers, stays as it is without a new reply.
 
 A finding has a thread when it is an inline comment (its
 `#discussion_r<id>`, or an inline comment of a review, is a `comments[].id`
@@ -247,8 +273,11 @@ one call, with the outcome of its `ROUND` line:
 
 - fixed: `~/.claude/bin/pr-review-threads.py reply --repo <owner/name> --thread <id> fixed <sha>`
   (replies "fixed in <sha>" and resolves the thread)
-- rejected: `... reply --repo <owner/name> --thread <id> rejected <reason, one line>`
-  (stays open)
+- rejected, on a review-app thread (`app_thread` true): `... reply --repo <owner/name> --thread <id> --resolve rejected <reason, one line>`
+  (replies with the reason and resolves the thread: nobody else settles
+  it, #430 D1)
+- rejected, on any other thread (`app_thread` false: a human opened it or
+  wrote in it): the same without `--resolve` (stays open for the human)
 - left, also `left (scope)`: `... reply --repo <owner/name> --thread <id> left`
   (replies "left: see decision card", stays open)
 - followup: already answered by `pr-followup.py file --thread <id>`
@@ -258,10 +287,16 @@ one call, with the outcome of its `ROUND` line:
 
 The helper puts the `<!-- queue-runner -->` marker on every reply, so the
 rework never reads it as new review input. Never reply on or resolve a
-thread any other way, never resolve a thread whose finding you did not fix,
-and leave threads you did not handle alone. A finding without a thread (a
+thread any other way, never resolve a thread whose finding you did not fix
+(a rejected review-app thread excepted), and leave threads of a human
+reviewer that you did not handle alone. A finding without a thread (a
 review body, a PR or issue comment) gets no thread reply. A reply that fails
 (exit 3) is not retried: name it under THREADS in your report.
+
+Then list the open threads again into
+`/tmp/<project>-queue-fix-threads-<N>-after.json`: the threads with
+`"app_thread": true` in it are the `open` count of THREADS (each one a `left` thread or a failed
+reply).
 
 ## Retro
 
@@ -294,7 +329,9 @@ FIXED:
 COMMIT: <sha of the last commit pushed, or none when nothing changed>
 ADDRESSED: <fixed count> of <finding count>
 NOT_ADDRESSED: <each finding left as is, with the reason; or none>
-THREADS: <replied> replied, <resolved> resolved; failed: <thread id: error per failed reply, or none>
+THREADS: <replied> replied, <resolved> resolved, <open> open; failed: <thread id: error per failed reply, or none>
+OUTSIDE_THREADS: <yes | no: whether a change of this round, the retro commit included, lies outside the lines the threads point at; no when nothing changed>
+TESTS: <green | red: <what fails> | none run (nothing changed)>
 RETRO: <short sha of the retro commit, or none>; proposals: <count>; failed: <error, or none>
 ROUND:
 - fixed <sha of the commit that fixed it>: <finding, one line>
@@ -327,8 +364,12 @@ feed the decision card (below); `followup` lines do not.
 
 The caller measures the fix sub-agent's tokens, then:
 
-- `FIXED`: spawns the **Reviewer** again with the same inputs (the re-review).
-  Its verdict is the final one; there is no second fix round.
+- `FIXED` after a `BLOCKING` review, or in a rework: spawns the **Reviewer**
+  again with the same inputs (the re-review). Its verdict is the final one;
+  there is no second fix round.
+- `FIXED` of a thread round (after a first review `APPROVE`): a re-review
+  only when `OUTSIDE_THREADS` is `yes` or `TESTS` is `red` (#430, D2).
+  Otherwise the `APPROVE` stands as the final verdict.
 - `ESCALATED`, `FAILED` or no report: no re-review. The PR stays as it is
   and the issue gets `needs-human` at the release.
 
@@ -340,8 +381,9 @@ question decides whether the code should exist at all (#288, D4).
 Every question the loop leaves for the human on a PR sits in one PR comment,
 the decision card (#376). The loop session posts or updates it right before
 a release that adds `needs-human` after a review (Step 5, R5): a `HUMAN`
-verdict, a re-review that stays `BLOCKING`, a `left` finding, or a review
-that was not posted. A fix round `ESCALATED` or `FAILED` gets none: its
+verdict, a re-review that stays `BLOCKING`, a `left` finding, a review-app
+thread still open or a failed thread list (#430), or a review that was not
+posted. A fix round `ESCALATED` or `FAILED` gets none: its
 question is on the issue. The review stays where it is; the card links to it.
 
 `~/.claude/bin/queue-decision-card.py` renders and upserts it; its `--help`
@@ -350,7 +392,7 @@ is the full contract. Write the input with the Write tool to
 
 | Key | Value |
 |---|---|
-| `reason` | One line: `first review HUMAN`, `re-review BLOCKING`, `review not posted: <ERROR>`, `left finding` |
+| `reason` | One line: `first review HUMAN`, `re-review BLOCKING`, `review not posted: <ERROR>`, `left finding`, `thread list failed: <error>`, `review-app thread open` |
 | `review_url` | The `REVIEW_URL` of the last review, when there is one |
 | `questions` | One per `left` line of `ROUND`: `{"question": "<finding>: <question>", "options": [...], "recommendation": "..."}` |
 | `scope` | Each `left (scope)` line of `ROUND`, as `<finding>: <why unclear>`; the helper asks "fix in this PR (A) or a follow-up issue (B)" |

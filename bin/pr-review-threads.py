@@ -7,7 +7,7 @@ moved to a follow-up issue (#379).
 Usage:
   pr-review-threads.py list  --repo <owner/name> --pr <N> [--app]
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] fixed <sha>
-  pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] rejected <reason>
+  pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] [--resolve] rejected <reason>
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] left
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] followup <#N|issue url>
 
@@ -15,31 +15,48 @@ Usage:
             (gh-app-token.sh; PR_THREADS_TOKEN_SCRIPT overrides the path),
             so the call shows as `<app-name>[bot]`; without it gh runs as the
             logged-in user
+  --resolve only with rejected: resolve the thread after the reply (#430,
+            D1). For a thread the review app opened: nobody else settles it,
+            and the reason stays readable in the resolved thread. Never on a
+            human reviewer's thread, which stays open for them. Any other
+            outcome with --resolve is a usage error
 
 list: every unresolved review thread of the PR, outdated ones included, as
 one JSON list on stdout:
 
   [{"id": "PRRT_...", "path": "bin/x.sh", "line": 12, "original_line": 10,
-    "outdated": false,
-    "comments": [{"id": 123, "author": "login", "url": "...#discussion_r123",
-                  "body": "..."}]}]
+    "outdated": false, "app_thread": true,
+    "comments": [{"id": 123, "author": "login", "author_type": "Bot",
+                  "url": "...#discussion_r123", "body": "..."}]}]
 
   "id" is what reply --thread takes. A comment's "id" is the number in a
   `#discussion_r<id>` URL, so a review comment maps to its thread. "line" is
-  null on an outdated thread.
+  null on an outdated thread. "author" is the GraphQL login, which has no
+  `[bot]` suffix (REST shows a GitHub App as `<app-name>[bot]`, GraphQL as
+  `<app-name>`); "author_type" is its GraphQL `__typename` (`Bot` for a
+  GitHub App, `User` for a person).
+
+  "app_thread" (#430) is true when a GitHub App (the review app) opened the
+  thread and no human took part in it: its first comment is by a `Bot` and
+  every later one is by a `Bot` or is a queue-runner reply (starts with the
+  marker below). It is the one rule for a review-app thread: only such a
+  thread takes `reply --resolve rejected`; a thread a human wrote in stays
+  open for them.
 
 reply: one reply on the thread; its body always starts with the line
 `<!-- queue-runner -->`, so rework (R3 of skills/queue-run/references/
 rework.md) never reads it as review input. The outcome fixes the text:
 
   fixed <sha>        "fixed in <sha>", then the thread is resolved
-  rejected <reason>  "rejected: <reason>", the thread stays open
+  rejected <reason>  "rejected: <reason>", the thread stays open; with
+                     --resolve it is resolved after the reply
   left               "left: see decision card", the thread stays open
   followup <#N|url>  "followup: out of scope for this PR, tracked in <#N|url>",
                      then the thread is resolved (#379): the follow-up issue
                      owns the finding now, not the PR. Only an outcome that
-                     ends the PR's part resolves (fixed, followup); rejected
-                     and left wait for a human, so they stay open
+                     ends the PR's part resolves (fixed, followup, and
+                     rejected --resolve); left and a plain rejected wait for a
+                     human, so they stay open
 
   Result on stdout:
     {"status": "replied", "thread": "...", "outcome": "fixed",
@@ -50,9 +67,11 @@ A GitHub failure prints {"status": "failed", "stage": "list|reply|resolve",
 the reply is on the thread but the resolve failed).
 
 Exit codes:
-  0  listed, or replied (and resolved for fixed and followup)
+  0  listed, or replied (and resolved for fixed, followup and
+     rejected --resolve)
   2  usage error (unknown outcome, sha not hex, empty reason, followup
-     without an issue, bad --repo or --pr); nothing was sent, stderr says why
+     without an issue, --resolve on an outcome other than rejected, bad
+     --repo or --pr); nothing was sent, stderr says why
   3  a gh or GitHub GraphQL error; see the JSON result
 """
 
@@ -71,6 +90,8 @@ DEFAULT_TOKEN_SCRIPT = BIN_DIR / "gh-app-token.sh"
 
 # The marker every queue-runner comment starts with; rework.md R3 skips it.
 MARKER = "<!-- queue-runner -->"
+# GraphQL __typename of a GitHub App as comment author; its login has no [bot] suffix there.
+AUTHOR_TYPE_BOT = "Bot"
 
 OUTCOME_FIXED = "fixed"
 OUTCOME_REJECTED = "rejected"
@@ -79,6 +100,8 @@ OUTCOME_FOLLOWUP = "followup"
 OUTCOMES = (OUTCOME_FIXED, OUTCOME_REJECTED, OUTCOME_LEFT, OUTCOME_FOLLOWUP)
 # After these the PR no longer owns the finding, so the thread is resolved.
 RESOLVING_OUTCOMES = (OUTCOME_FIXED, OUTCOME_FOLLOWUP)
+# --resolve opts in to resolving after these (#430, D1: a rejected thread of the review app).
+OPT_IN_RESOLVING_OUTCOMES = (OUTCOME_REJECTED,)
 LEFT_TEXT = "left: see decision card"
 FOLLOWUP_PREFIX = "followup: out of scope for this PR, tracked in"
 # A follow-up issue: "#123" or its GitHub issue URL.
@@ -107,7 +130,7 @@ query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {
         nodes {
           id isResolved isOutdated path line originalLine
           comments(first: %d) {
-            nodes { databaseId url body author { login } }
+            nodes { databaseId url body author { __typename login } }
           }
         }
       }
@@ -186,6 +209,14 @@ def graphql(run, stage, query, variables):
     return answer.get("data") or {}
 
 
+def is_app_thread(comments):
+    """True when a GitHub App opened the thread and only bots or queue-runner replies follow."""
+    if not comments or comments[0]["author_type"] != AUTHOR_TYPE_BOT:
+        return False
+    return all(c["author_type"] == AUTHOR_TYPE_BOT or (c["body"] or "").startswith(MARKER)
+               for c in comments[1:])
+
+
 def list_open_threads(run, repo, pr):
     """Every unresolved review thread of the PR, in the list shape of --help."""
     owner, name = repo.split("/", 1)
@@ -200,13 +231,15 @@ def list_open_threads(run, repo, pr):
         for node in page["nodes"]:
             if node.get("isResolved"):
                 continue
+            comments = [{"id": c.get("databaseId"),
+                         "author": (c.get("author") or {}).get("login"),
+                         "author_type": (c.get("author") or {}).get("__typename"),
+                         "url": c.get("url"), "body": c.get("body", "")}
+                        for c in node["comments"]["nodes"]]
             threads.append({
                 "id": node["id"], "path": node.get("path"), "line": node.get("line"),
                 "original_line": node.get("originalLine"), "outdated": bool(node.get("isOutdated")),
-                "comments": [{"id": c.get("databaseId"),
-                              "author": (c.get("author") or {}).get("login"),
-                              "url": c.get("url"), "body": c.get("body", "")}
-                             for c in node["comments"]["nodes"]],
+                "app_thread": is_app_thread(comments), "comments": comments,
             })
         info = page["pageInfo"]
         if not info.get("hasNextPage"):
@@ -285,6 +318,8 @@ def main(argv=None):
     p_reply.add_argument("--repo", required=True, type=repo_arg)
     p_reply.add_argument("--thread", required=True)
     p_reply.add_argument("--app", action="store_true")
+    p_reply.add_argument("--resolve", action="store_true",
+                         help="resolve after the reply; only with rejected")
     p_reply.add_argument("outcome", choices=OUTCOMES)
     p_reply.add_argument("value", nargs="*", help="the sha (fixed), the reason (rejected) or the issue (followup)")
     args = parser.parse_args(argv)
@@ -296,8 +331,12 @@ def main(argv=None):
             return EXIT_OK
         if not args.thread.strip():
             raise Usage("--thread must not be empty")
+        if args.resolve and args.outcome not in OPT_IN_RESOLVING_OUTCOMES:
+            raise Usage(f"--resolve only goes with {', '.join(OPT_IN_RESOLVING_OUTCOMES)}, "
+                        f"not {args.outcome}")
         text = outcome_text(args.outcome, " ".join(args.value))
-        result = reply(run, args.thread, text, resolve=args.outcome in RESOLVING_OUTCOMES)
+        resolve = args.outcome in RESOLVING_OUTCOMES or args.resolve
+        result = reply(run, args.thread, text, resolve=resolve)
     except Usage as exc:
         print(f"pr-review-threads: {exc}", file=sys.stderr)
         return EXIT_USAGE
