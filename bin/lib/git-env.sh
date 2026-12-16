@@ -42,11 +42,27 @@ git_env_load() {
     GIT_ENV_NAMES+=("${GIT_ENV_DISCOVERY_VARS[@]}")
 }
 
-# Unset every name of git_env_load in the calling shell. Fails, changing
-# nothing, when git cannot list them; fails too when one of them is readonly.
+# The names of git_env_load that carry the caller's git configuration
+# (GIT_CONFIG, GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT and, through the count,
+# GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n>). They change settings, not which
+# repository git describes.
+GIT_ENV_CONFIG_PREFIX=GIT_CONFIG
+
+# Unset every name of git_env_load in the calling shell; with --keep-config,
+# every name except the configuration ones above. Fails, changing nothing, when
+# git cannot list them. Fails too when one of them is readonly: the other names
+# are still unset, the readonly one stays.
 # Call it in a subshell (`( git_env_isolate && git ... )`,
 # `$(git_env_isolate && git ...)`) to clear only that git call's environment.
-git_env_isolate() {
+git_env_isolate() { # [--keep-config]
     git_env_load || return 1
-    unset "${GIT_ENV_NAMES[@]}" 2>/dev/null
+    local names=("${GIT_ENV_NAMES[@]}") name
+    if [[ "${1:-}" == --keep-config ]]; then
+        names=()
+        for name in "${GIT_ENV_NAMES[@]}"; do
+            [[ "$name" == "$GIT_ENV_CONFIG_PREFIX"* ]] || names+=("$name")
+        done
+    fi
+    # -v: a shell function of the same name is not a variable to clear.
+    unset -v "${names[@]}" 2>/dev/null
 }
