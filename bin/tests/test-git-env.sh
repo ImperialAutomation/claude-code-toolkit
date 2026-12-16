@@ -101,6 +101,13 @@ OUT=$(env GIT_CONFIG_FUTURE=/redirected GIT_CONFIG_COUNT=0 "$BASH" -c '
     git_env_isolate --keep-config; echo "status $? ${GIT_CONFIG_FUTURE-unset} ${GIT_CONFIG_COUNT-unset}"' _ "$LIB")
 check "--keep-config keeps only the named config variables" "status 0 unset 0" "$OUT"
 
+# The caller's IFS does not decide which names are kept.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_COMMON_DIR=/redirected GIT_CONFIG_COUNT=0 "$BASH" -c '
+    . "$1"; IFS=""
+    git_env_isolate --keep-config; echo "status $? ${GIT_COMMON_DIR-unset} ${GIT_CONFIG_COUNT-unset}"' _ "$LIB")
+check "--keep-config keeps the config names under an empty IFS" "status 0 unset 0" "$OUT"
+
 # An unknown argument fails it and clears nothing, so a typo is not silent.
 # shellcheck disable=SC2016 # expanded by the child, not here
 OUT=$(env GIT_COMMON_DIR=/redirected GIT_CONFIG_COUNT=0 "$BASH" -c '

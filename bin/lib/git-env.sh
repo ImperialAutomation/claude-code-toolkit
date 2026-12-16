@@ -63,11 +63,16 @@ git_env_isolate() { # [--keep-config]
         *) echo "git_env_isolate: unknown argument: $1" >&2; return 1 ;;
     esac
     git_env_load || return 1
-    local names=("${GIT_ENV_NAMES[@]}") name
+    local names=("${GIT_ENV_NAMES[@]}") name keep kept
     if $keep_config; then
         names=()
+        # Compared name by name, so the caller's IFS does not matter.
         for name in "${GIT_ENV_NAMES[@]}"; do
-            [[ " ${GIT_ENV_CONFIG_VARS[*]} " == *" $name "* ]] || names+=("$name")
+            kept=false
+            for keep in "${GIT_ENV_CONFIG_VARS[@]}"; do
+                [[ "$name" == "$keep" ]] && kept=true && break
+            done
+            $kept || names+=("$name")
         done
     fi
     # -v: a shell function of the same name is not a variable to clear.
