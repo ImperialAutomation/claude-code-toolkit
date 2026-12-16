@@ -13,14 +13,16 @@ set -euo pipefail
 # Requires ripgrep (rg) on PATH.
 #
 # Exit codes: 0 clean, 1 potential secrets found, 2 cannot scan (ripgrep
-# missing, or a path does not exist).
+# missing or failing, or a path does not exist). Exit 2 prints no Result: line.
+
+EXIT_CANNOT_SCAN=2
 
 # Without ripgrep every pattern search comes back empty, which would report
 # CLEAN without scanning a file. Checked first, with builtins only.
 if ! command -v rg >/dev/null 2>&1; then
   echo "Error: ripgrep (rg) not found on PATH; cannot scan." >&2
   echo "Install ripgrep and re-run secret-scan.sh." >&2
-  exit 2
+  exit "$EXIT_CANNOT_SCAN"
 fi
 
 (( $# == 0 )) && set -- .
@@ -31,7 +33,7 @@ for path in "$@"; do
   if [[ ! -e "$path" ]]; then
     echo "Error: path not found: $path" >&2
     echo "Usage: secret-scan.sh [path...]  (files or directories)" >&2
-    exit 2
+    exit "$EXIT_CANNOT_SCAN"
   fi
 done
 
@@ -99,13 +101,26 @@ RG_ARGS=(
   -g '!docs/api/*'
 )
 
+RG_NO_MATCH=1
+RG_ERR="$(mktemp)"
+trap 'rm -f "$RG_ERR"' EXIT
+
 scan_pattern() {
   local label="$1"
   local pattern="$2"
   local context="${3:-}"
 
-  local results
-  results="$(rg "${RG_ARGS[@]}" -e "$pattern" "${SCAN_PATHS[@]}" 2>/dev/null || true)"
+  # rg exit codes: 0 matches, 1 no match, 2+ error. An error (also a partial
+  # one, such as an unreadable subdirectory) means files went unread, so no
+  # verdict is given. The status is read here, outside the command
+  # substitution, because an exit inside $(...) only leaves the subshell.
+  local results rc=0
+  results="$(rg "${RG_ARGS[@]}" -e "$pattern" "${SCAN_PATHS[@]}" 2>"$RG_ERR")" || rc=$?
+  if (( rc > RG_NO_MATCH )); then
+    echo "Error: ripgrep (rg) failed with exit $rc on pattern \"$label\"; cannot scan." >&2
+    cat "$RG_ERR" >&2
+    exit "$EXIT_CANNOT_SCAN"
+  fi
 
   # Filter out known safe files
   if [[ -n "$results" ]]; then

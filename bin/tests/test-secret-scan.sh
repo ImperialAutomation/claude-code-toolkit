@@ -1,5 +1,6 @@
 #!/bin/bash
-# Tests for secret-scan.sh path arguments and the ripgrep requirement.
+# Tests for secret-scan.sh path arguments, the ripgrep requirement and a
+# failing ripgrep.
 #
 # Usage:
 #   bin/tests/test-secret-scan.sh
@@ -90,6 +91,38 @@ check "missing path exits 2" "2" "$(status "$T/clean" "$T/nope")"
 check "message names the path" "yes" "$(contains "$OUT" "$T/nope")"
 check "no cd error" "no" "$(contains "$OUT" "cd:")"
 check "no scan ran" "no" "$(contains "$OUT" "Result:")"
+
+# A stub rg first on PATH models an rg that is installed but cannot scan
+# (broken shim, wrong binary, unreadable subdirectory). The rest of PATH stays,
+# so grep, wc and git still resolve.
+make_rg_stub() { # dir exit-code stdout-line stderr-line
+    mkdir -p "$1"
+    printf '#!/bin/sh\n[ -n "%s" ] && echo "%s"\n[ -n "%s" ] && echo "%s" >&2\nexit %s\n' \
+        "$3" "$3" "$4" "$4" "$2" > "$1/rg"
+    chmod +x "$1/rg"
+}
+
+echo "== 6. rg on PATH that exits 2: exit 2, rg's stderr shown, no verdict =="
+make_rg_stub "$T/rg2" 2 "" "rg-stub: no version selected"
+OUT=$(PATH="$T/rg2:$PATH" bash "$SCRIPT" "$T/clean" 2>"$T/rg2.err"); RC=$?
+ERR=$(<"$T/rg2.err")
+check "failing rg exits 2" "2" "$RC"
+check "message names ripgrep" "yes" "$(contains "$ERR" "ripgrep")"
+check "rg's stderr is passed through" "yes" "$(contains "$ERR" "rg-stub: no version selected")"
+check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
+
+echo "== 7. rg exits 2 with partial matches: still no verdict =="
+make_rg_stub "$T/rgpart" 2 "$T/clean/util.py:1:x" "rg-stub: Permission denied"
+OUT=$(PATH="$T/rgpart:$PATH" bash "$SCRIPT" "$T/clean" 2>"$T/rgpart.err"); RC=$?
+ERR=$(<"$T/rgpart.err")
+check "partial rg failure exits 2" "2" "$RC"
+check "no Result: line" "no" "$(contains "$OUT$ERR" "Result:")"
+
+echo "== 8. rg exits 1 (no match) for every pattern: CLEAN, exit 0 =="
+make_rg_stub "$T/rg1" 1 "" ""
+OUT=$(PATH="$T/rg1:$PATH" bash "$SCRIPT" "$T/clean" 2>&1); RC=$?
+check "no-match rg exits 0" "0" "$RC"
+check "no-match rg reports CLEAN" "yes" "$(contains "$OUT" "Result: CLEAN")"
 
 echo
 echo "PASS: $PASS  FAIL: $FAIL"
