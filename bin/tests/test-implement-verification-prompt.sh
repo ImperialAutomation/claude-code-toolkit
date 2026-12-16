@@ -35,6 +35,10 @@ has() { # haystack fixed-string
     grep -qF -- "$2" <<< "$1" && echo yes || echo no
 }
 
+has_i() { # haystack fixed-string, ignoring case
+    grep -qiF -- "$2" <<< "$1" && echo yes || echo no
+}
+
 PROMPT=$(section '^### Step 2: Spawn verification sub-agent' '^### Step 3:')
 STEP_F=$(section '^### Step F:' '^## Execute')
 STEP_3=$(section '^### Step 3: Handle sub-agent result' '^### Step 4:')
@@ -70,7 +74,7 @@ check "the FAILED format carries KNOWN_ISSUES too" "yes" \
 
 echo "== Step F leaves the running stack alone =="
 check "Step F no longer restarts the API container" "no" \
-    "$(has "$STEP_F" 'Restart the API container')"
+    "$(has_i "$STEP_F" 'restart the API container')"
 check "Step F prefers an isolated stack" "yes" \
     "$(has "$STEP_F" 'the isolated stack when the project defines one')"
 check "Step F is read-only against the running stack" "yes" \

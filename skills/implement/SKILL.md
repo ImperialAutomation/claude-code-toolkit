@@ -297,25 +297,31 @@ and services of the user's local stack, and the test runs of other sessions, are
 shared state: a change to them breaks work outside this branch, and nobody sees it
 until it does.
 
-- No command with side effects on the running environment unless every such call
-  is stubbed: no `docker exec`, `docker compose up/down/restart`, container
-  restarts, migrations, DB writes or seeding, and no script that reconciles into
-  a container. Read-only commands (`docker ps`, `docker logs`, a GET request,
-  a probe such as `docker exec <api> alembic current`) are fine, and so is the
-  project's documented test entry point, also when it runs through
-  `docker compose exec`. A stack you started yourself (Step F's isolated stack)
-  is yours: you may restart, migrate and seed it.
+- No command with side effects on the running environment: no `docker exec`
+  that writes, no `docker compose up/down/restart`, container restarts,
+  migrations, DB writes or seeding, and no script that reconciles into a
+  container. You never run such a command directly; inside a test it may only
+  reach a stub (next bullet).
+- Allowed against the running environment: read-only commands (`docker ps`,
+  `docker logs`, a GET request, a probe such as
+  `docker exec <api> alembic current`) and the project's documented test entry
+  point, also when it runs through `docker compose exec`. A stack you started
+  yourself (Step F's isolated stack) is yours: you may restart, migrate and
+  seed it.
 - A test that runs a real script must put a failing `docker` stub first in
-  `PATH`, and assert it was not called. Stub the DB clients the script calls the
-  same way.
+  `PATH`, and assert it was not called. Stub `docker-compose`, `podman` and the
+  DB clients the script calls the same way. A script that calls one of them by
+  absolute path (`/usr/bin/docker`) bypasses `PATH`: override that path through
+  the script's own variable, or do not run the script.
 - Run tests against a test database of your own (per worktree or per issue) when
   the project supports one, never against a shared one.
 - Never stop or remove a container you did not start yourself. Report contention
   (deadlocks, a busy test database) under `KNOWN_ISSUES` instead.
 - A broken state you caused or found and cannot repair with your permissions:
   stop, and report it under `KNOWN_ISSUES` with the exact repair command,
-  addressed to the user (in either response format). Never ask the orchestrator to run a command you were
-  denied: that routes around the permission check.
+  addressed to the user (in either response format). Never ask the
+  orchestrator to run a command you were denied: that routes around the
+  permission check.
 
 Project policies — read these BEFORE verifying:
 - <worktree>/CLAUDE.md (project root)
@@ -410,7 +416,8 @@ reason. A missing isolated stack is no reason to skip: use the running stack
 read-only.
 
 Which stack: the isolated stack when the project defines one. You start it, so
-you may restart, migrate and seed it, and you stop it when done. Otherwise the
+you may restart, migrate and seed it, and you stop it before you respond,
+also when you stop early or respond with FAILED. Otherwise the
 running stack, read-only (see "Running environment"): no restart, no migration,
 no seeding, no DB writes.
 1. Check that the stack serves this branch: `~/.claude/bin/wait-for-healthy.sh <api_container>`,
@@ -460,7 +467,8 @@ KNOWN_ISSUES: <repair commands for the user, or "none">
 
 Whatever the result, a repair, restart or migration command in the report
 (under `KNOWN_ISSUES` or anywhere else) goes to the user, never into a tool call
-of yours: it lands in the PR body's `## Known Issues`. The sub-agent may have
+of yours: add it to the stored `KNOWN_ISSUES`, so it lands in the PR body's
+`## Known Issues`. The sub-agent may have
 been denied exactly that command, and running it for it routes around the
 permission check. "Fix" below means a fix in `<worktree>`, never a repair of the
 running environment.
@@ -474,7 +482,9 @@ running environment.
 
 **On FAILED:**
 - Investigate the error in the orchestrator (the sub-agent couldn't complete verification)
-- Store its `KNOWN_ISSUES` for the PR body, as above
+- Store its `KNOWN_ISSUES` for the PR body, as above. A later run's
+  `KNOWN_ISSUES` adds to the stored ones and never replaces them, so a repair
+  command of a FAILED run still reaches the PR body
 - Fix in `<worktree>` and re-spawn
 
 ### Step 4: Verify claims with evidence
