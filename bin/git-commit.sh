@@ -12,6 +12,9 @@
 #   --file F   Read the commit message from file F
 #   --stdin    Read the commit message from stdin
 #   --amend    Amend the previous commit (use with caution)
+#   --allow-empty
+#              Commit even when nothing is staged (an empty commit, e.g. to
+#              open a tracking PR). The protected-branch guard still applies
 #   --repo D, --repo=D
 #              Run git in repository directory D instead of the cwd
 #   --allow-protected
@@ -127,6 +130,7 @@ commit_with_hint() {
 }
 
 AMEND=""
+ALLOW_EMPTY=""
 FROM_STDIN=""
 FROM_FILE=""
 REPO_DIR=""
@@ -200,6 +204,10 @@ while [[ $# -gt 0 ]]; do
             AMEND="--amend"
             shift
             ;;
+        --allow-empty)
+            ALLOW_EMPTY="--allow-empty"
+            shift
+            ;;
         --allow-protected)
             ALLOW_PROTECTED=1
             shift
@@ -264,8 +272,8 @@ if [[ -n "$FROM_FILE" ]]; then
     # Not `exec`: exec replaces this shell, leaving nothing to filter git's
     # stderr. The status is propagated explicitly instead, so callers see the
     # same exit code they did before.
-    # shellcheck disable=SC2086  # $AMEND is intentionally word-split (may be empty)
-    commit_with_hint $AMEND -F "$FROM_FILE"
+    # shellcheck disable=SC2086  # $AMEND/$ALLOW_EMPTY are intentionally word-split (may be empty)
+    commit_with_hint $AMEND $ALLOW_EMPTY -F "$FROM_FILE"
     exit $?
 fi
 
@@ -285,6 +293,6 @@ if [[ ! -s "$TMPFILE" ]]; then
 fi
 
 # Not `exec`, for the same reason as the --file path above.
-# shellcheck disable=SC2086  # $AMEND is intentionally word-split (may be empty)
-commit_with_hint $AMEND -F "$TMPFILE"
+# shellcheck disable=SC2086  # $AMEND/$ALLOW_EMPTY are intentionally word-split (may be empty)
+commit_with_hint $AMEND $ALLOW_EMPTY -F "$TMPFILE"
 exit $?

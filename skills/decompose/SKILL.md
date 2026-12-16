@@ -46,18 +46,20 @@ Does this breakdown look correct? I can:
 - **C)** Just create the draft PR template (no sub-issues yet)
 ```
 
-### Step 3: Create Branch (if needed)
+### Step 3: Resolve the Worktree and the Tracking Branch
 
-Check if branch exists:
-```bash
-git fetch origin
-git branch -a --list "*issue-$ARGUMENTS*"
-```
+Resolve the tree and put it on the tracking branch with the procedure `/refine`
+and `/implement` use: `~/.claude/skills/implement/references/issue-branch.md`,
+Step 1 and Step 2, without a hint. `<N>` is `$ARGUMENTS`, `<slug>` a short
+kebab-case summary of the issue title. The result is `<worktree>`, one absolute
+path, on `issue-$ARGUMENTS-<slug>`. That reference holds the rules for reusing
+an existing branch or worktree, for the toolkit's sibling worktree and for
+uncommitted changes (`/decompose` stops on them); follow it rather than a
+summary here.
 
-If no branch exists, ask if user wants to create it:
-```bash
-git checkout -b issue-$ARGUMENTS-[feature-name]
-```
+Your working directory resets between Bash calls, so every git command below
+carries the tree: `git -C <worktree> ...` and
+`~/.claude/bin/git-commit.sh --repo <worktree> ...`, never a bare `git`.
 
 ### Step 3b: Ensure the Branch Has a Diff
 
@@ -66,9 +68,15 @@ git checkout -b issue-$ARGUMENTS-[feature-name]
 is opened *before* any implementation work exists, so this is the normal state,
 not an edge case. The branch needs at least one commit before Step 4.
 
-Check whether the branch already differs from the base:
+First determine `[base-branch]`; it is used here and in Step 4:
 ```bash
-git log --oneline origin/[base-branch]..HEAD
+~/.claude/bin/git-find-base-branch --repo <worktree>
+```
+
+Then check whether the branch already differs from that base:
+```bash
+git -C <worktree> fetch origin
+git -C <worktree> log --oneline origin/[base-branch]..HEAD
 ```
 
 If that returns nothing, pick one of these:
@@ -76,10 +84,12 @@ If that returns nothing, pick one of these:
 **A) Commit real work that belongs to the decomposition (preferred).**
 Decomposing an issue usually comes with an actual change — a scope revision, an
 updated ADR, a doc that records why the breakdown looks like it does. If such a
-change exists, commit it on the tracking branch and the PR has a diff for free:
+change exists, commit it on the tracking branch and the PR has a diff for free.
+Make that change in `<worktree>`, after Step 3: in the toolkit repo an edit in
+the live checkout never reaches the sibling worktree.
 ```bash
-git add [changed-files]
-~/.claude/bin/git-commit.sh --file /tmp/<project>-commit-msg-$ARGUMENTS.txt
+git -C <worktree> add [changed-files]
+~/.claude/bin/git-commit.sh --repo <worktree> --file /tmp/<project>-commit-msg-$ARGUMENTS.txt
 ```
 
 **B) Open with an empty commit.**
@@ -87,8 +97,12 @@ When there is genuinely nothing to commit yet, create an empty one so the PR can
 exist. Prefer this over inventing a placeholder file — an empty commit leaves no
 dead code to clean up later:
 ```bash
-git commit --allow-empty -m "chore: open tracking PR for #$ARGUMENTS"
+~/.claude/bin/git-commit.sh --repo <worktree> --allow-empty "chore: open tracking PR for #$ARGUMENTS"
 ```
+
+Always through `git-commit.sh`, never git's own commit command: it keeps the
+protected-branch guard for this commit too, and it is the commit route the
+permission rules allow.
 
 Do **not** create a throwaway file just to produce a diff — it violates the
 "delete old code" rule the moment it is committed, and someone has to remember to
@@ -152,18 +166,27 @@ issue-[number]-[feature] (this PR)
 ---
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude <noreply@anthropic.com>
 ```
+
+The `Co-Authored-By` trailer belongs in commits, not in the PR body.
 
 Write that body to `/tmp/<project>-pr-body-$ARGUMENTS.md` with the Write tool,
-then push the branch and open the PR as a draft:
+then push the branch and open the PR the way `/implement` does, and turn it into
+a draft:
 ```bash
-git push -u origin issue-$ARGUMENTS-[feature-name]
-gh pr create --draft --base [base-branch] \
+~/.claude/bin/git-push-pr-merge.sh --repo <worktree> --base [base-branch] \
   --title "[feature name] (#$ARGUMENTS)" \
-  --body-file /tmp/<project>-pr-body-$ARGUMENTS.md
+  --body-file /tmp/<project>-pr-body-$ARGUMENTS.md --no-merge
+env -C <worktree> gh pr ready <PR_NUMBER> --undo
 ```
+
+`<PR_NUMBER>` is the `PR_NUMBER:` line the first command prints. Open the PR
+through `git-push-pr-merge.sh --repo <worktree>`, not `env -C <worktree> gh pr
+create`: the PR-creation hooks only recognise a PR command at command position,
+so an `env -C` prefix skips them. `hook-escalation-check.sh` matches the
+wrapper and takes the tree from its `--repo`; `hook-check-agent-review.sh`
+covers it in the projects whose `CHECKLIST_CMD_MATCH` names the wrapper, the
+same as for `/implement`.
 
 If this still fails with `No commits between ...`, Step 3b was skipped — go back
 and give the branch a commit.
@@ -225,18 +248,24 @@ gh api graphql -f query='
 }'
 ```
 
-2. Link each sub-issue to the parent:
+2. Link all sub-issues to the parent in one mutation, one aliased
+   `addSubIssue` per sub-issue:
 ```bash
 gh api graphql -f query='
 mutation {
-  addSubIssue(input: {issueId: "[parent-node-id]", subIssueId: "[sub-node-id]"}) {
-    issue { number }
-    subIssue { number }
-  }
+  a: addSubIssue(input: {issueId: "[parent-node-id]", subIssueId: "[sub-1-node-id]"}) { subIssue { number } }
+  b: addSubIssue(input: {issueId: "[parent-node-id]", subIssueId: "[sub-2-node-id]"}) { subIssue { number } }
+  ...
 }'
 ```
 
-**Do this for ALL created sub-issues.** This enables GitHub's native sub-issue tracking in the UI.
+**Include ALL created sub-issues** in that one call. This enables GitHub's native sub-issue tracking in the UI.
+
+GraphQL applies every alias that succeeds, even when another one fails, and
+`gh api` then exits non-zero for the whole call. On a non-zero exit, read the
+`errors` in the output: each names the alias that failed. Rerun only those
+aliases, never the whole mutation (the linked ones would now fail as already
+linked). Step 5c shows which sub-issues ended up linked.
 
 ### Step 5c: Verify Created Sub-Issues
 
