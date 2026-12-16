@@ -66,6 +66,10 @@ CWD=$(jq -r '.cwd // empty' <<< "$INPUT" 2>/dev/null) || CWD=""
 PR_ARGS=$(grep -oE -- "${CMD_MATCH}.*" <<< "$COMMAND" | head -1)
 # A chained call matches from its separator on (`; git-push-pr-merge.sh ...`):
 # drop the separator, or the cut below leaves nothing of the PR command (#434).
+# A separator glued to a one-word command before it (`pwd&&git-push-pr-merge.sh`)
+# lies inside the match's first word: drop that word up to its last separator.
+FIRST_WORD="${PR_ARGS%%[[:space:]]*}"
+[[ "$FIRST_WORD" == *[\;\&\|]* ]] && PR_ARGS="${PR_ARGS#"${FIRST_WORD%[;&|]*}"}"
 PR_ARGS="${PR_ARGS#"${PR_ARGS%%[!;&|[:space:]]*}"}"
 IS_WRAPPER=false
 grep -qE 'git-push-pr-merge\.sh' <<< "${PR_ARGS%%[;&|]*}" && IS_WRAPPER=true
