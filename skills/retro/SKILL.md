@@ -642,8 +642,9 @@ and listed as a proposal.
 
 **Also skipped, per artefact**, and listed as a proposal:
 
-- **An escalation category.** Read the categories in the toolkit's
-  `docs/escalation-list.md` (the toolkit root as in Phase 3b). An artefact that falls
+- **An escalation category.** Read the categories in
+  `<toolkit-root>/docs/escalation-list.md` (`<toolkit-root>` as in Phase 3b, the
+  parent of `readlink -f ~/.claude/skills`). An artefact that falls
   in one is a question for a human, not for this run: a change to `rules/` or
   `claude-md/` (global behaviour), to an allowlist or approving hook (widening
   permissions), project names or paths headed for the public toolkit repo (leakage),

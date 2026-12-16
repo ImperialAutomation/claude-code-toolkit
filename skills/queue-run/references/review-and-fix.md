@@ -270,7 +270,13 @@ into FAILED. Skip it after an ESCALATED or FAILED round.
 
 ## Escalation
 
-If a fix needs a decision in a category of `docs/escalation-list.md`, or
+The categories are in `<toolkit-root>/docs/escalation-list.md`, where
+`<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`
+(the fix round runs in a project repo, where a bare `docs/` path does not
+resolve). When the list cannot be read, decide nothing and report FAILED with
+the path.
+
+If a fix needs a decision in one of those categories, or
 would change scope or an active `(HIL)` decision of the issue: do not decide
 it. Post one comment on #<N> with the question, the options and your
 recommendation, add the label (`gh issue edit <N> --add-label needs-human`),

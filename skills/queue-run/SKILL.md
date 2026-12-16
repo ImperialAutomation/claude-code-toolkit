@@ -17,8 +17,10 @@ unless the issue hits the escalation list. Repeat it with `/loop`, self-paced:
 ```
 
 The labels and the escalation categories are described in
-`docs/escalation-list.md` (the single source). This skill only detects an
-escalation; `/refine` and the escalation hook raise it.
+`<toolkit-root>/docs/escalation-list.md` (the single source), where
+`<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`: the
+skill runs in a project repo, where a bare `docs/` path does not resolve. This
+skill only detects an escalation; `/refine` and the escalation hook raise it.
 
 ## Arguments
 
@@ -188,7 +190,9 @@ which commits its project docs on that branch (no PR yet, so no push).
 Then read the labels:
 `~/.claude/bin/gh-save.sh /tmp/<project>-queue-labels-<N>.json issue view <N> --json labels`.
 If they include `needs-human`, or refine ended with `Escalated:` or `Waiting:`,
-stop here and report ESCALATED. Do not start Step B.
+stop here and report ESCALATED. If refine ended with `Stopped:` (it could not
+read the escalation list), stop here and report FAILED with that line as the
+error. Do not start Step B.
 
 ## Step B: implement
 
@@ -199,7 +203,12 @@ This run is unattended, so its Phase 6 is `/retro <N> auto`: it pushes its
 section. It never creates a toolkit issue or a `retro-*` PR.
 
 Escalation during implement:
-- If a decision falls in a category of `docs/escalation-list.md`, or would
+- The categories are in `<toolkit-root>/docs/escalation-list.md`, where
+  `<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`
+  (a bare `docs/` path resolves against the project, not the toolkit). Read
+  it before the first decision; when it cannot be read, decide nothing, stop
+  and report FAILED with the path.
+- If a decision falls in one of those categories, or would
   change scope or an active `(HIL)` decision of the issue: do not decide it.
   Post one comment on #<N> with the question, the options and your
   recommendation, add the label (`gh issue edit <N> --add-label needs-human`),

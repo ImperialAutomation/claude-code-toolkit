@@ -149,7 +149,7 @@ Report what was changed in the parent and each sub-issue, the issue branch and i
 
 ### Retro
 
-End with `/retro <N>` (Skill tool, skill `retro`): its project docs are committed on the issue branch just created and ship with the feature PR. Auto mode ends with `/retro <N> auto` instead. An escalating or waiting auto run (nothing written) runs no retro.
+End with `/retro <N>` (Skill tool, skill `retro`): its project docs are committed on the issue branch just created and ship with the feature PR. Auto mode ends with `/retro <N> auto` instead. An escalating, waiting or stopped auto run (nothing written) runs no retro.
 
 ## Auto mode
 
@@ -168,13 +168,17 @@ End with `/retro <N>` (Skill tool, skill `retro`): its project docs are committe
   Edited: #<N>, #<M>, ...
   ```
 
-  An escalating run replaces the `Edited:` line with `Escalated: <question> (category <k>), <comment URL>`, and its table holds no rows that were written, because nothing was.
+  An escalating run replaces the `Edited:` line with `Escalated: <question> (category <k>), <comment URL>`, and its table holds no rows that were written, because nothing was. A run that could not read the escalation list ends with `Stopped: escalation list unreadable at <path>` instead (see [Escalation stop](#escalation-stop)).
 
 ### Escalation stop
 
-Every auto run, whoever started it and whatever the labels on `<N>`, checks each decision point before adopting it. It escalates when:
+Every auto run, whoever started it and whatever the labels on `<N>`, checks each decision point before adopting it.
 
-- the decision point falls in one of the categories of `docs/escalation-list.md` (the single source; read it there, it is not repeated here), or
+**Read the list first.** The categories live in `<toolkit-root>/docs/escalation-list.md` (the single source; read it there, it is not repeated here). The skill runs in a project repo, so a bare `docs/` path does not resolve: `<toolkit-root>` is the parent directory of `readlink -f ~/.claude/skills`. Read the list before the first decision point. When it cannot be read (no symlink, no file, a Read error), the run stops there: it adopts no decision, writes nothing (no issue body, label or comment), runs no retro and ends with `Stopped: escalation list unreadable at <path>`. A check on the `(HIL)` rule alone is not an escalation check.
+
+The run escalates when:
+
+- the decision point falls in one of the categories of the list, or
 - adopting it would change an active entry whose `Choice` ends in `(HIL)`. Auto mode never supersedes a human decision; this is escalated as category 5, a conflict with an earlier explicit decision.
 
 On the first decision point that escalates, the run stops there:
@@ -185,7 +189,7 @@ On the first decision point that escalates, the run stops there:
    <!-- refine-escalation -->
    ## Escalation: <decision point as a question>
 
-   **Category:** <k>: <category name from docs/escalation-list.md>
+   **Category:** <k>: <category name from the list>
 
    | Option | Pros | Cons |
    |---|---|---|
