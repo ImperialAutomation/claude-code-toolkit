@@ -788,8 +788,8 @@ check "rework released: not claimed again" "" "$OUT"
 run claim
 check "rework released: plain claim does not take it either" "" "$OUT"
 check "rework release counts in queue-budget.sh gate" "budget 1/2" \
-    "$(bash "$SCRIPT_DIR/../queue-budget.sh" gate 2 2>/dev/null)"
-bash "$SCRIPT_DIR/../queue-budget.sh" gate 1 >/dev/null 2>&1
+    "$(QUEUE_ESCALATION_LIST="$SCRIPT_DIR/../../docs/escalation-list.md" bash "$SCRIPT_DIR/../queue-budget.sh" gate 2 2>/dev/null)"
+QUEUE_ESCALATION_LIST="$SCRIPT_DIR/../../docs/escalation-list.md" bash "$SCRIPT_DIR/../queue-budget.sh" gate 1 >/dev/null 2>&1
 check "rework release uses up a budget of 1" "1" "$?"
 
 reset_stub
