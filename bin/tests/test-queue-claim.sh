@@ -19,7 +19,8 @@
 # $STUB/repo-labels for `gh label list|create`.
 # Races are simulated with hooks: $STUB/after-list runs after a list call,
 # $STUB/after-claim-<N> after agent-wip is added to <N>. $STUB/fail-<cmd>
-# (list, view, edit, comment) makes that call fail. Every call is logged as
+# (list, view, edit, comment) makes that call fail; $STUB/fail-pr-remove-<label>
+# only a `gh pr edit` that removes <label>. Every call is logged as
 # `<cwd>|<args>` to $STUB/calls.
 #
 # Hermetic: $HOME is a temp dir, the run log goes to $QUEUE_RUNS_LOG in the
@@ -142,7 +143,8 @@ case "$1" in
                 while [[ $# -gt 0 ]]; do
                     case "$1" in
                         --add-label) grep -qxF -- "$2" "$P/$p/labels" || echo "$2" >> "$P/$p/labels"; shift 2 ;;
-                        --remove-label) grep -vxF -- "$2" "$P/$p/labels" > "$P/$p/labels.new"
+                        --remove-label) [[ -e "$STUB/fail-pr-remove-$2" ]] && { echo "gh: HTTP 422" >&2; exit 1; }
+                                        grep -vxF -- "$2" "$P/$p/labels" > "$P/$p/labels.new"
                                         mv "$P/$p/labels.new" "$P/$p/labels"; shift 2 ;;
                         *) echo "unexpected pr edit arg: $1" >&2; exit 1 ;;
                     esac
@@ -1452,11 +1454,13 @@ pr 42 17 agent-authored queue:ready
 pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
 run claim --rework
 check "cap, issue side: the lower candidate is claimed" "0 19" "$RC $OUT"
-check "cap, issue side: the capped issue is not claimed, agent-rework off, no needs-human" \
-    "agent-pr priority:high" "$(labels_of 17)"
+check "cap, issue side: the capped issue is not claimed, agent-rework off, needs-human on (#515 D3)" \
+    "agent-pr needs-human priority:high" "$(labels_of 17)"
 check "cap, issue side: PR needs-decision, no needs-human" "agent-authored queue:needs-decision" "$(pr_labels 42)"
 check "cap, issue side: one refusal comment" "1" "$(limit_comments 42)"
 check "cap, issue side: stderr names the PR" "yes" "$(contains "$ERR" "refused a rework of PR #42")"
+check "cap, issue side: queue-decision-card.py waiting lists the PR" "[42]" \
+    "$(python3 "$SCRIPT_DIR/../queue-decision-card.py" waiting --repo o/r --json | jq -c 'map(.pr)')"
 rm -f "$STUB/calls"
 run claim --rework
 check "cap, issue side, second claim: nothing claimed" "0 " "$RC $OUT"
@@ -1471,7 +1475,8 @@ pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
 run claim --rework
 check "cap, two issues: nothing claimed" "" "$OUT"
 check "cap, two issues: one comment" "1" "$(limit_comments 42)"
-check "cap, two issues: agent-rework off both" "agent-pr|agent-pr" "$(labels_of 17)|$(labels_of 18)"
+check "cap, two issues: agent-rework off both, needs-human on both" \
+    "agent-pr needs-human|agent-pr needs-human" "$(labels_of 17)|$(labels_of 18)"
 
 # No round comment: an escalated or failed rework posts none and keeps its retry.
 reset_stub
@@ -1500,24 +1505,46 @@ touch "$STUB/fail-pr-comment"
 run claim --rework
 check "cap, comment fails: exit 0, the claim goes on" "0 19" "$RC $OUT"
 check "cap, comment fails: stderr warns and names the PR" "yes" "$(contains "$ERR" "warning: skipped refusing the rework of PR #42")"
-check "cap, comment fails: labels untouched" "agent-rework|agent-pr agent-rework" "$(pr_labels 42)|$(labels_of 17)"
+# The order (#515 D2): state, comment, then the agent-rework drops, so the
+# trigger of every refusal stays until the steps before it succeeded.
+check "cap, comment fails: the PR state is set, the agent-rework labels stay" \
+    "0 agent-rework queue:needs-decision|agent-pr agent-rework" \
+    "$(limit_comments 42) $(pr_labels 42)|$(labels_of 17)"
 rm -f "$STUB/fail-pr-comment"
 run claim --rework
-check "cap, comment fails, retry: refused" "1 queue:needs-decision agent-pr" \
+check "cap, comment fails, retry: refused" "1 queue:needs-decision agent-pr needs-human" \
     "$(limit_comments 42) $(pr_labels 42) $(labels_of 17)"
 
 reset_stub
 issue 17 2026-01-01 agent-pr
 pr 42 17 agent-rework
 pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
+touch "$STUB/fail-pr-remove-agent-rework"
+run claim --rework
+check "cap, label drop fails: exit 0, nothing claimed, warning" "0  yes" "$RC $OUT $(contains "$ERR" "warning: skipped refusing")"
+check "cap, label drop fails: the comment is posted, the label stays" "1 agent-rework queue:needs-decision" \
+    "$(limit_comments 42) $(pr_labels 42)"
+rm -f "$STUB/fail-pr-remove-agent-rework"
+run claim --rework
+check "cap, label drop fails, retry: the label trigger is found again, a second comment" \
+    "2 queue:needs-decision agent-pr" "$(limit_comments 42) $(pr_labels 42) $(labels_of 17)"
+
+# A reply trigger whose state change fails: no comment, so the reply cutoff
+# stays before the reply and the next claim finds it again (#515 D2).
+reset_stub
+issue 17 2026-01-01 agent-pr needs-human
+pr 42 17 needs-human queue:needs-decision
+pr_comment 42 100 2026-01-01T10:00:00Z 2026-01-03T11:00:00Z User "$CARD"
+pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
+pr_comment 42 102 2026-01-04T10:00:00Z 2026-01-04T10:00:00Z User "1A 2C"
 touch "$STUB/fail-pr-edit-42"
 run claim --rework
-check "cap, label edit fails: exit 0, nothing claimed, warning" "0  yes" "$RC $OUT $(contains "$ERR" "warning: skipped refusing")"
-check "cap, label edit fails: the comment is posted, the label stays" "1 agent-rework" "$(limit_comments 42) $(pr_labels 42)"
+check "cap, reply, state fails: exit 0, nothing claimed, warning" "0  yes" "$RC $OUT $(contains "$ERR" "warning: skipped refusing")"
+check "cap, reply, state fails: no refusal comment" "0" "$(limit_comments 42)"
 rm -f "$STUB/fail-pr-edit-42"
 run claim --rework
-check "cap, label edit fails, retry: refused, a second comment" "2 queue:needs-decision agent-pr" \
-    "$(limit_comments 42) $(pr_labels 42) $(labels_of 17)"
+check "cap, reply, state fails, retry: the reply is found again and refused" "1 yes" \
+    "$(limit_comments 42) $(contains "$ERR" "refused a rework of PR #42")"
 
 echo "== 12. release: exit 0 and no temp file left, every outcome =="
 # The comment body is a mktemp file; its EXIT trap must still find it once
