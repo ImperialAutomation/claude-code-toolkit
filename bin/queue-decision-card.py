@@ -12,6 +12,7 @@ Usage:
   queue-decision-card.py waiting --repo <owner/name> [--json]
   queue-decision-card.py handback --repo <owner/name>
   queue-decision-card.py rework-limit --repo <owner/name> --pr <N>
+  queue-decision-card.py round   --repo <owner/name> --pr <N> --body-file <file>
 
 Input (--input, one JSON object; an unknown key is an error):
 
@@ -129,19 +130,27 @@ handback: the open PRs the human handed back to the loop for a rework
          "rework_limit_reached" is the rework-limit answer for the PR:
          `claim --rework` refuses such a hand-back (#508).
 rework-limit: prints `true` when the PR had its rework rounds, else `false`.
-         A round counts by its round comment (rework.md R4 step 3): a PR
-         comment whose first line is `<!-- queue-runner -->` and whose second
-         is `## Queue runner: rework round`. Only a FIXED round posts one; an
-         escalated or failed rework keeps its retry. The cap is
+         A round counts by its round comment (`round` below, rework.md R4
+         step 3): a PR comment whose first line is `<!-- queue-runner -->` and
+         whose second is `## Queue runner: rework round`. Only a FIXED round
+         posts one; an escalated or failed rework keeps its retry. The cap is
          REWORK_ROUND_LIMIT = 1 round per PR (#503 D4): `true` once the PR
          has that many round comments. `queue-claim.sh claim --rework` asks
          it for an issue-side `agent-rework`; it defines no limit of its own.
+round:   posts the round comment of a FIXED rework round on the PR (#515):
+         the marker line, the round heading, a blank line, then the text of
+         --body-file (the part below the heading). The same constants write
+         the two lines that rework-limit reads, so the cap cannot drift off.
+         A body that is empty or already starts with the marker is a usage
+         error. Result on stdout:
+           {"status": "created", "comment_url": "...", "comment_id": 1}
 
 A gh failure prints {"status": "failed", "stage":
 "comments|create|update|issues|prs", "error": "..."} on stdout.
 
 Exit codes:
-  0  rendered, posted, listed, or the rework limit printed
+  0  rendered, posted, listed, the rework limit printed, or the round
+     comment posted
   2  usage error or invalid input; nothing was sent, stderr says why
   3  a gh or GitHub error; see the JSON result
 """
@@ -180,8 +189,9 @@ REWORK_LABEL = "agent-rework"
 HANDBACK_SKIP_LABELS = {"agent-wip", "epic"}
 TRIGGER_LABEL = "label"
 TRIGGER_REPLY = "reply"
-# The round comment of a FIXED rework round (rework.md R4 step 3): the marker
-# line, then this heading. An escalated or failed round posts none (#300 D5).
+# The round comment of a FIXED rework round (rework.md R4 step 3, posted by
+# `round`, #515): the marker line, then this heading. An escalated or failed
+# round posts none (#300 D5).
 ROUND_HEADING = "## Queue runner: rework round"
 # Rework rounds per PR (#503 D4, #508): `claim --rework` refuses a hand-back
 # of a PR with this many round comments.
@@ -543,6 +553,30 @@ def rework_limit_reached(comments):
     return sum(1 for c in comments if is_round(c.get("body"))) >= REWORK_ROUND_LIMIT
 
 
+def round_body(path):
+    """The round comment for the body in <path>: the marker line and the round
+    heading that is_round reads, then the body (#515 D4)."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Invalid(f"cannot read --body-file: {exc}")
+    text = text.lstrip("\n")
+    if not text.strip():
+        raise Invalid("--body-file is empty")
+    if text.lstrip().startswith(MARKER):
+        raise Invalid(f"--body-file starts with {MARKER}: the round command writes it and the heading")
+    return f"{MARKER}\n{ROUND_HEADING}\n\n{text}"
+
+
+def post_round(repo, pr, body):
+    """Post the round comment on the PR."""
+    posted = answer_json(STAGE_CREATE, gh(STAGE_CREATE, "api", "-X", "POST",
+                                          f"repos/{repo}/issues/{pr}/comments",
+                                          payload={"body": body}))
+    return {"status": STATUS_CREATED, "comment_url": posted.get("html_url", ""),
+            "comment_id": posted.get("id")}
+
+
 def answer_problem(text, data):
     """Why a reply is not in the card's answer format, or None when it is.
 
@@ -686,9 +720,18 @@ def main(argv=None):
     p_limit = sub.add_parser("rework-limit", help="true when the PR had its rework rounds")
     p_limit.add_argument("--repo", required=True, type=repo_arg)
     p_limit.add_argument("--pr", required=True, type=pr_arg)
+    p_round = sub.add_parser("round", help="post the round comment of a FIXED rework round")
+    p_round.add_argument("--repo", required=True, type=repo_arg)
+    p_round.add_argument("--pr", required=True, type=pr_arg)
+    p_round.add_argument("--body-file", required=True,
+                         help="the comment text below the round heading")
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "round":
+            result = post_round(args.repo, args.pr, round_body(args.body_file))
+            print(json.dumps(result, indent=2))
+            return EXIT_OK
         if args.command == "rework-limit":
             print(json.dumps(rework_limit_reached(pr_comments(args.repo, args.pr))))
             return EXIT_OK

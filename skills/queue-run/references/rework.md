@@ -22,10 +22,12 @@ the existing PR branch and never opens a PR.
 A PR gets one rework round (#503 D4, #508): `REWORK_ROUND_LIMIT = 1` in
 `queue-decision-card.py`, counted by the round comments of R4 step 3. A
 hand-back of a PR that already has one is refused by `claim --rework`
-itself, before any label moves: one `<!-- queue-runner -->` comment on the PR
+itself, before any label moves, in this order (#515): the PR in
+`queue:needs-decision`, one `<!-- queue-runner -->` comment on the PR
 ("rework limit reached (`REWORK_ROUND_LIMIT` round): merge, close or take over
-by hand"), `agent-rework` off the PR and its issues, the PR in
-`queue:needs-decision`, `needs-human` left alone, a line on stderr. Such an
+by hand"), `agent-rework` off the PR and then off its issues, which get
+`needs-human` instead (so `queue-decision-card.py waiting` lists the PR), a
+line on stderr. Such an
 issue is never printed, so this reference never runs for it; the claim goes
 on with the next candidate. The human merges, closes or takes over the PR.
 
@@ -130,14 +132,20 @@ re-review is a full one with the same body opt-in:
    report: no re-review and no round comment, so a retry or the human's
    answer sees the same input again; go to R5.
 3. After a `FIXED`, the loop session posts the round comment (D8): Write
-   `/tmp/<project>-queue-rework-round-<N>.md`, then
-   `gh pr comment <pr> --body-file /tmp/<project>-queue-rework-round-<N>.md`.
-   It is built from the `ROUND` lines of the fix report and the re-review:
+   only its body to `/tmp/<project>-queue-rework-round-<N>.md`, then post it
+   with the script, which puts the marker line and the round heading above
+   it (#515 D4):
+
+```bash
+~/.claude/bin/cmd-save.sh /tmp/<project>-queue-rework-round-<N>-result.json ~/.claude/bin/queue-decision-card.py round --repo <owner/name> --pr <pr> --body-file /tmp/<project>-queue-rework-round-<N>.md
+```
+
+   Exit 3 (a gh error, `"stage": "create"` in the result) is a failed
+   release (R5) with that result; exit 2 means the body file is empty or
+   starts with the marker: fix the file and post again. The body is built
+   from the `ROUND` lines of the fix report and the re-review:
 
 ```
-<!-- queue-runner -->
-## Queue runner: rework round
-
 Addressed: <the <comments> URLs>
 Re-review: <VERDICT> <REVIEW_URL>, or "not posted: <ERROR>"
 Review threads: <replied> replied, <resolved> resolved, <open> open
@@ -162,12 +170,13 @@ input since the cutoff, triages a MEDIUM/LOW one by effort and impact within
 one; a human reviewer's rejected thread stays open. A heading with no
 entries says `none`. Only a blocking finding (or a human's comment) is ever
 left for the human; a `left (scope)` line counts as a `left` finding in R5;
-a `followup` or `wontfix` line never does. The marker line comes first: R3 of the
-next round finds the cutoff by it. The marker line and the heading, exactly
-as above, are also what `queue-decision-card.py` counts against
-`REWORK_ROUND_LIMIT`: once this comment is posted, the PR had its rework
-round and `claim --rework` refuses the next hand-back. A round without
-`FIXED` posts none, so it keeps its retry.
+a `followup` or `wontfix` line never does. The marker line that `round`
+writes first is how R3 of the next round finds the cutoff. The marker line
+and the heading are also what `queue-decision-card.py` counts against
+`REWORK_ROUND_LIMIT`; `round` writes them from the same constants, so never
+write them by hand or post the comment with `gh pr comment`. Once this comment
+is posted, the PR had its rework round and `claim --rework` refuses the next
+hand-back. A round without `FIXED` posts none, so it keeps its retry.
 
 Tokens: sum the files that measured, as in Step 4c, into `-review.json` and
 `-fix.json`, and both phases into `/tmp/<project>-queue-tokens-<N>.json` when
