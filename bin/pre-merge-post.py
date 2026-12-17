@@ -4,16 +4,31 @@
 GitHub App of the repo's owner (#296).
 
 Usage:
-  pre-merge-post.py --gates <file> --body <file> [--human <file>]
+  pre-merge-post.py --gates <file> --body <file> [--human <file>] [--medium-low-in-body]
 
   --gates  the input of pre-merge-verdict.py (repo and pr required). The
            verdict is recomputed from it with that helper's own rules, so the
            posted review cannot disagree with the report. Nothing is appended
-           to the findings log: the verdict run already did that.
+           to the findings log: the verdict run already did that. With
+           "delta" (a delta review, /pre-merge --since, #506) the findings
+           are first narrowed with that helper's narrow_to_delta, the same
+           function, run in the current directory: a finding not on a line
+           of git diff <base>..<head> is neither posted nor listed.
   --body   the gate report (markdown) that becomes the review body
   --human  required when the verdict is HUMAN: a JSON list of decisions,
            [{"question": "...", "options": ["A: ...", "B: ..."],
              "recommendation": "..."}], at least one, two options or more each
+  --medium-low-in-body
+           (#506, #503 D3) a MEDIUM/LOW finding (a /code-review shadow
+           severity MEDIUM or LOW, a /review MEDIUM, LOW or INFO) gets no
+           inline comment, no thread reply and no reopen of a rejected
+           thread, so it opens no review round. The body lists it with a
+           permalink https://github.com/<repo>/blob/<head sha>/<path>#L<line>
+           (and its thread id, when it names one): under the follow-up
+           heading when it has "followup", otherwise under "Optional (not
+           blocking, no thread)". The head sha is delta.head of the gates
+           file, else the PR's head sha (one more call, stage head). A
+           HIGH/CRITICAL finding is posted as without the option.
 
 Every GitHub call runs as `gh-app-token.sh --repo <repo> -- gh api ...`
 (PRE_MERGE_TOKEN_SCRIPT overrides the script path), so the review shows as
@@ -56,9 +71,11 @@ Result, one JSON object on stdout (exit 0 and 3):
                 "event": "APPROVE|REQUEST_CHANGES|COMMENT", "review_id": 1,
                 "review_url": "...", "inline_comments": N, "body_findings": N,
                 "followups": N, "thread_replies": ["<reply url>", ...],
-                "labeled": [<PR>, <issue>, ...]}
+                "labeled": [<PR>, <issue>, ...],
+                "optional": N,             # only with --medium-low-in-body
+                "delta": {...}}            # only with "delta", as pre-merge-verdict.py
   post_failed: {"status": "post_failed",
-                "stage": "files|threads|review|thread|label",
+                "stage": "files|head|threads|review|thread|label",
                 "error": "...", "review_posted": false|true,
                 "review_url": "...", "thread_replies": ["<reply url>", ...]
                 (both only when review_posted)}
@@ -73,8 +90,9 @@ script's message in "error".
 
 Exit codes:
   0  posted: the review is on the PR, and for HUMAN every label is set
-  2  usage error or invalid input (no PR number, invalid gates, HUMAN without
-     a valid --human); nothing was sent, stderr says why, stdout is empty
+  2  usage error or invalid input (no PR number, invalid gates, a "delta"
+     git cannot compute, HUMAN without a valid --human); nothing was sent,
+     stderr says why, stdout is empty
   3  post_failed: no token, or a GitHub API error; see the JSON result
 """
 
@@ -82,10 +100,10 @@ import argparse
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
+from collections import namedtuple
 from pathlib import Path
 
 BIN_DIR = Path(__file__).resolve().parent
@@ -97,6 +115,7 @@ DEFAULT_TOKEN_SCRIPT = BIN_DIR / "gh-app-token.sh"
 STATUS_POSTED = "posted"
 STATUS_POST_FAILED = "post_failed"
 STAGE_FILES = "files"
+STAGE_HEAD = "head"
 STAGE_REVIEW = "review"
 STAGE_LABEL = "label"
 STAGE_THREADS = "threads"
@@ -106,6 +125,10 @@ STAGE_THREAD = "thread"
 THREAD_KEY = "thread"
 REREVIEW_PREFIX = "Still applies at this re-review:"
 FOLLOWUP_HEADING = "Out of scope: follow-up issues (not blocking, see the PR's Follow-ups)"
+# --medium-low-in-body (#506): a MEDIUM/LOW finding without "followup" goes here.
+OPTIONAL_HEADING = "Optional (not blocking, no thread)"
+PERMALINK = "https://github.com/{repo}/blob/{sha}/{path}"
+PERMALINK_LINE = "#L{line}"
 
 EXIT_POSTED = 0
 EXIT_INVALID = 2
@@ -117,8 +140,6 @@ MIN_OPTIONS = 2
 # truncation note.
 MAX_BODY = 65000
 ERROR_LINES = 5
-HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-LOCATION = re.compile(r"^(?P<path>.+?):(?P<line>\d+)$")
 
 
 def _load_module(name, path):
@@ -183,12 +204,9 @@ def validate_human(decisions):
 
 # --- findings and the diff --------------------------------------------------------
 
-def _line(value):
-    try:
-        line = int(value)
-    except (TypeError, ValueError):
-        return None
-    return line if line > 0 else None
+# One finding to post. linked: path is a file of the repo (a permalink can
+# point at it); minor: MEDIUM/LOW (INFO too for /review), never blocking.
+Finding = namedtuple("Finding", "path line inline listed thread followup linked minor")
 
 
 def validate_threads(gates):
@@ -201,27 +219,34 @@ def validate_threads(gates):
 
 
 def collect_findings(gates):
-    """Every finding with a file, a thread or a follow-up key:
-    (path, line or None, inline text, list text, thread id or None, follow-up key or None)."""
+    """Every finding with a file, a thread or a follow-up key, as a Finding."""
     found = []
-    for f in gates.get("correctness_findings", []):
-        line = _line(f.get("line"))
+    for f in gates.get(V.CORRECTNESS_KIND, []):
+        path, line = V.finding_position(V.CORRECTNESS_KIND, f)
         text = (f"**Correctness** (`/code-review`, shadow severity {f['shadow_severity']}): "
                 f"{f.get('summary', '')}")
         if f.get("failure_scenario"):
             text += f"\n\nFailure scenario: {f['failure_scenario']}"
-        found.append((f["file"], line, text, f"correctness: {f.get('summary', '')}",
-                      f.get(THREAD_KEY), f.get(V.FOLLOWUP_KEY)))
-    for f in gates.get("review_findings", []):
-        match = LOCATION.match(str(f.get("location") or ""))
-        if match or f.get(THREAD_KEY) or f.get(V.FOLLOWUP_KEY):
-            path, line = (match["path"], int(match["line"])) if match else (
-                str(f.get("location") or "-"), None)
-            found.append((path, line,
-                          f"**/review {f['severity']}**: {f.get('finding', '')}",
-                          f"/review {f['severity']}: {f.get('finding', '')}",
-                          f.get(THREAD_KEY), f.get(V.FOLLOWUP_KEY)))
+        found.append(Finding(path, line, text, f"correctness: {f.get('summary', '')}",
+                             f.get(THREAD_KEY), f.get(V.FOLLOWUP_KEY), True,
+                             f["shadow_severity"] not in V.CORRECTNESS_BLOCKING))
+    for f in gates.get(V.REVIEW_KIND, []):
+        path, line = V.finding_position(V.REVIEW_KIND, f)
+        if path or f.get(THREAD_KEY) or f.get(V.FOLLOWUP_KEY):
+            found.append(Finding(path or str(f.get("location") or "-"), line,
+                                 f"**/review {f['severity']}**: {f.get('finding', '')}",
+                                 f"/review {f['severity']}: {f.get('finding', '')}",
+                                 f.get(THREAD_KEY), f.get(V.FOLLOWUP_KEY), path is not None,
+                                 f["severity"] not in V.REVIEW_BLOCKING))
     return found
+
+
+def permalink(repo, sha, finding):
+    """The blob URL of a finding's file (and line) at sha, or "" when it names no file."""
+    if not finding.linked:
+        return ""
+    url = PERMALINK.format(repo=repo, sha=sha, path=finding.path)
+    return url + PERMALINK_LINE.format(line=finding.line) if finding.line else url
 
 
 def parse_pages(text):
@@ -238,20 +263,7 @@ def parse_pages(text):
 
 def diff_lines(files):
     """{path: set of right-side line numbers a review comment may point at}."""
-    lines = {}
-    for f in files:
-        right, current = set(), None
-        for row in (f.get("patch") or "").splitlines():
-            header = HUNK_HEADER.match(row)
-            if header:
-                current = int(header.group(1))
-            elif current is None or row.startswith("-") or row.startswith("\\"):
-                continue
-            else:
-                right.add(current)
-                current += 1
-        lines[f.get("filename")] = right
-    return lines
+    return {f.get("filename"): V.patch_lines(f.get("patch")) for f in files}
 
 
 # --- review body ------------------------------------------------------------------
@@ -270,7 +282,7 @@ def human_section(decisions, reasons):
     return "\n".join(parts)
 
 
-def build_body(result, report, decisions, off_diff, on_thread=(), followups=()):
+def build_body(result, report, decisions, off_diff, on_thread=(), followups=(), optional=()):
     verdict, event = result["verdict"], V.REVIEW_EVENTS[result["verdict"]]
     head = [f"**/pre-merge verdict: {verdict}** (review event `{event}`)", ""]
     if verdict == V.HUMAN:
@@ -285,6 +297,8 @@ def build_body(result, report, decisions, off_diff, on_thread=(), followups=()):
                  bullet_list(on_thread)]
     if followups:
         tail += ["", f"### {FOLLOWUP_HEADING}", bullet_list(followups)]
+    if optional:
+        tail += ["", f"### {OPTIONAL_HEADING}", bullet_list(optional)]
     fixed ="\n".join(head) + "\n---\n\n"
     tail_text = "\n".join(tail)
     room = MAX_BODY - len(fixed) - len(tail_text)
@@ -316,7 +330,20 @@ def gh_api(repo, stage, *args, payload=None):
     return r.stdout
 
 
-def post(repo, pr, issues, result, report, decisions, gates):
+def head_sha(repo, pr):
+    """The PR's head commit, for the permalinks of --medium-low-in-body."""
+    try:
+        sha = json.loads(gh_api(repo, STAGE_HEAD, f"repos/{repo}/pulls/{pr}"))["head"]["sha"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise PostFailed(STAGE_HEAD, f"unreadable answer for the PR head: {exc}")
+    if not isinstance(sha, str) or not V.SHA.match(sha):
+        raise PostFailed(STAGE_HEAD, f"the PR head is no commit sha: {sha!r}")
+    return sha
+
+
+def post(repo, pr, issues, result, report, decisions, gates, medium_low_in_body=False, sha=None):
+    """Submit the review. medium_low_in_body: MEDIUM/LOW findings go into the
+    body with a permalink at sha (the PR head when None), never on a thread."""
     try:
         files = parse_pages(gh_api(repo, STAGE_FILES, "--paginate",
                                    f"repos/{repo}/pulls/{pr}/files?per_page=100"))
@@ -324,9 +351,16 @@ def post(repo, pr, issues, result, report, decisions, gates):
         raise PostFailed(STAGE_FILES, f"unreadable answer for the PR files: {exc}")
     on_diff = diff_lines(files)
     findings = collect_findings(gates)
+
+    def in_body(f):
+        # A MEDIUM/LOW finding under --medium-low-in-body starts no thread activity (#503 D3).
+        return medium_low_in_body and f.minor
+
+    if sha is None and any(in_body(f) for f in findings):
+        sha = head_sha(repo, pr)
     run_thread = thread_runner(repo)
     open_ids, rejected_ids = set(), set()
-    if any(thread and not followup for *_, thread, followup in findings):
+    if any(f.thread and not f.followup and not in_body(f) for f in findings):
         try:
             threads = T.list_threads(run_thread, repo, pr, rejected=True)
         except T.ThreadsFailed as exc:
@@ -334,13 +368,19 @@ def post(repo, pr, issues, result, report, decisions, gates):
         open_ids = {t["id"] for t in threads if not t["resolved"]}
         rejected_ids = {t["id"] for t in threads if t["resolved"]}
 
-    comments, off_diff, on_thread, replies, followups = [], [], [], [], []
-    for path, line, inline, listed, thread, followup in findings:
-        where = f"`{path}{f':{line}' if line else ''}` {listed}"
-        if followup:
+    comments, off_diff, on_thread, replies, followups, optional = [], [], [], [], [], []
+    for f in findings:
+        path, line, inline, thread = f.path, f.line, f.inline, f.thread
+        where = f"`{path}{f':{line}' if line else ''}` {f.listed}"
+        if in_body(f):
+            link = permalink(repo, sha, f)
+            where += (f" (thread `{thread}`)" if thread else "") + (f" {link}" if link else "")
+        if f.followup:
             # Out of the PR's scope (#379): pr-followup.py files the issue and
             # answers the thread; the review neither comments nor replies.
-            followups.append(f"{where} (follow-up `{followup}`)")
+            followups.append(f"{where} (follow-up `{f.followup}`)")
+        elif in_body(f):
+            optional.append(where)
         elif thread in open_ids:
             # An open thread already raises it: reply there, open no new thread.
             on_thread.append(f"{where} (thread `{thread}`)")
@@ -360,7 +400,7 @@ def post(repo, pr, issues, result, report, decisions, gates):
 
     event = V.REVIEW_EVENTS[result["verdict"]]
     request = {"event": event, "body": build_body(result, report, decisions, off_diff, on_thread,
-                                                  followups),
+                                                  followups, optional),
                "comments": comments}
     answer = gh_api(repo, STAGE_REVIEW, "-X", "POST", f"repos/{repo}/pulls/{pr}/reviews",
                     payload=request)
@@ -394,10 +434,13 @@ def post(repo, pr, issues, result, report, decisions, gates):
         raise PostFailed(STAGE_THREAD, " | ".join(reply_errors), review=review,
                          thread_replies=reply_urls)
 
-    return {"status": STATUS_POSTED, "verdict": result["verdict"], "event": event,
-            "review_id": review.get("id"), "review_url": review.get("html_url", ""),
-            "inline_comments": len(comments), "body_findings": len(off_diff),
-            "followups": len(followups), "thread_replies": reply_urls, "labeled": labeled}
+    out = {"status": STATUS_POSTED, "verdict": result["verdict"], "event": event,
+           "review_id": review.get("id"), "review_url": review.get("html_url", ""),
+           "inline_comments": len(comments), "body_findings": len(off_diff),
+           "followups": len(followups), "thread_replies": reply_urls, "labeled": labeled}
+    if medium_low_in_body:
+        out["optional"] = len(optional)
+    return out
 
 
 def thread_runner(repo):
@@ -416,6 +459,8 @@ def main(argv=None):
     parser.add_argument("--gates", required=True, help="input file of pre-merge-verdict.py")
     parser.add_argument("--body", required=True, help="gate report (markdown), the review body")
     parser.add_argument("--human", help="JSON decisions; required for a HUMAN verdict")
+    parser.add_argument("--medium-low-in-body", action="store_true",
+                        help="MEDIUM/LOW findings only in the body, with a permalink; no thread")
     args = parser.parse_args(argv)
 
     try:
@@ -423,6 +468,7 @@ def main(argv=None):
         V.validate(gates)
         repo, pr, issues = validate_target(gates)
         validate_threads(gates)
+        gates, delta = V.narrow_to_delta(gates)
         try:
             report = Path(args.body).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
@@ -440,7 +486,11 @@ def main(argv=None):
         return EXIT_INVALID
 
     try:
-        out = post(repo, pr, issues, result, report, decisions, gates)
+        out = post(repo, pr, issues, result, report, decisions, gates,
+                   medium_low_in_body=args.medium_low_in_body,
+                   sha=delta["head"] if delta else None)
+        if delta is not None:
+            out["delta"] = delta
     except PostFailed as exc:
         out = {"status": STATUS_POST_FAILED, "stage": exc.stage, "error": exc.error,
                "review_posted": exc.review is not None}
