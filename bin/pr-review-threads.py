@@ -43,11 +43,12 @@ one JSON list on stdout:
   Each entry gets two more keys:
 
     "status"     "still open" when the thread is unresolved; for a resolved
-                 one, the outcome of the last queue-runner reply that names
-                 one: "fixed" (fixed in <sha>), "rejected" (rejected:),
-                 "won't fix" (won't fix:) or "follow-up" (followup:);
-                 "resolved" when no queue-runner reply names an outcome
-                 (resolved by hand)
+                 one, the outcome of the last queue-runner reply: "fixed"
+                 (fixed in <sha>), "rejected" (rejected:), "won't fix"
+                 (won't fix:) or "follow-up" (followup:); "resolved" when
+                 that reply names no outcome (left:, a re-review's "Still
+                 applies") or there is none (resolved by hand), never an
+                 outcome of an older reply (#515)
     "fixed_sha"  the <sha> of a "fixed" thread, else null
 
   --rejected and --all exclude each other.
@@ -302,18 +303,17 @@ def is_rejected_by_runner(comments):
 
 
 def thread_status(resolved, comments):
-    """(status, fixed sha or None) of a thread for list --all (#506)."""
+    """(status, fixed sha or None) of a thread for list --all (#506): the
+    outcome of the most recent queue-runner reply; one that names none (left:,
+    a re-review) gives resolved, never an older outcome (#515)."""
     if not resolved:
         return THREAD_STILL_OPEN, None
-    for comment in reversed(comments):
-        text = runner_text(comment)
-        if text is None:
-            continue
-        if text.startswith(f"{FIXED_PREFIX} "):
-            return THREAD_FIXED, text[len(FIXED_PREFIX):].strip()
-        for prefix, status in OUTCOME_STATUSES:
-            if text.startswith(prefix):
-                return status, None
+    text = next((t for t in map(runner_text, reversed(comments)) if t is not None), "")
+    if text.startswith(f"{FIXED_PREFIX} "):
+        return THREAD_FIXED, text[len(FIXED_PREFIX):].strip()
+    for prefix, status in OUTCOME_STATUSES:
+        if text.startswith(prefix):
+            return status, None
     return THREAD_RESOLVED, None
 
 
