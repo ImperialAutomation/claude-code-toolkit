@@ -15,12 +15,17 @@ recommendation, answer line, data block); upsert creates when absent, edits
 when present and never creates a second card, also across rounds; a quoted
 card in a human reply is not the card; the derived question for BLOCKING
 with rejected findings; the `go` fallback; the "Waiting on you" block rows and
-counts; the handback rows and the answer check (#377); usage errors send nothing; failures exit 3 with a JSON result.
+counts; the handback rows and the answer check (#377); the rework round count
+against REWORK_ROUND_LIMIT, per handback row and by `rework-limit` (#508);
+the capped card after the rework limit, from `post` and `render
+--rework-limit-reached`, and how `waiting` and the answer check read it
+(#510); usage errors send nothing; failures exit 3 with a JSON result.
 
 When adding a case, check it actually constrains the script: break the rule
 in queue-decision-card.py, confirm THIS test goes red, then revert.
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -161,13 +166,14 @@ def data_block(body):
     return None
 
 
-def run(*args, env_extra=None, keep=False):
+def run(*args, env_extra=None, keep=False, cwd=None):
     if not keep:
         reset_stub()
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     env.update(PATH=f"{STUBBIN}:{env['PATH']}", STUB=str(STUB), HOME=str(TMP / "home"))
     env.update(env_extra or {})
-    r = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True,
+                       cwd=cwd)
     try:
         out = json.loads(r.stdout)
     except ValueError:
@@ -261,6 +267,32 @@ r, _ = run("render", "--input", write_json("reason-only.json", {"reason": "re-re
            "--gates", write_json("gates.json", gates))
 check("--gates: blocking reasons come from pre-merge-verdict.py, listed findings do not",
       r.returncode == 0 and "tests: 1 failed" in r.stdout and "nit" not in r.stdout)
+
+# A --gates file of a delta review (#515): the card keeps only what the verdict keeps.
+DELTA_REPO = TMP / "delta-repo"
+DELTA_REPO.mkdir()
+
+
+def git(*args):
+    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                           "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          cwd=DELTA_REPO, capture_output=True, text=True, check=True).stdout.strip()
+
+
+git("init", "-q")
+(DELTA_REPO / "x.sh").write_text("one\ntwo\nthree\n")
+git("add", "-A")
+git("commit", "-q", "-m", "base")
+delta_base = git("rev-parse", "HEAD")
+(DELTA_REPO / "x.sh").write_text("one\nTWO\nthree\n")
+git("commit", "-q", "-am", "head")
+gates = {"repo": REPO, "pr": 42, "delta": {"base": delta_base, "head": git("rev-parse", "HEAD")},
+         "review_findings": [{"severity": "HIGH", "finding": "on the delta", "location": "x.sh:2"},
+                             {"severity": "HIGH", "finding": "old code", "location": "x.sh:3"}]}
+r, _ = run("render", "--input", write_json("reason-only.json", {"reason": "re-review BLOCKING"}),
+           "--gates", write_json("gates-delta.json", gates), cwd=DELTA_REPO)
+check("--gates with delta: 'Still blocking' lists only the findings the verdict keeps",
+      r.returncode == 0 and "on the delta" in r.stdout and "old code" not in r.stdout)
 
 human_file = write_json("pre-merge-human.json", HUMAN_INPUT["questions"][:1])
 r, _ = run("render", "--input", write_json("left.json", {
@@ -480,11 +512,212 @@ r, out = handback_fixture("1A 2B", [{"id": 9, "body": f"{MARKER}\nfailed", "user
                                       "created_at": "2026-01-04T10:00:00Z"}])
 check("handback: a later marker comment on the issue answered the reply already",
       r.returncode == 0 and out == [])
+r, out = handback_fixture("1A 2B")
+check("handback: rework_limit_reached is false without a round comment",
+      out and out[0]["rework_limit_reached"] is False)
+
+# --- rework limit (#508) -------------------------------------------------------------
+
+print("--- rework limit ---")
+ROUND_BODY = f"{MARKER}\n## Queue runner: rework round\n\nAddressed: c2"
+
+
+def round_comment(cid, body=ROUND_BODY, created="2026-01-02T12:00:00Z"):
+    return {"id": cid, "html_url": f"c{cid}", "body": body, "user": {"login": "jan", "type": "User"},
+            "created_at": created, "updated_at": created}
+
+
+def limit_fixture(pr_comments, pr_labels=()):
+    reset_stub()
+    (STUB / "issues.json").write_text(json.dumps([
+        {"number": 17, "labels": [{"name": "agent-pr"}, {"name": "needs-human"}]}]))
+    (STUB / "prs.json").write_text(json.dumps([
+        {"number": 42, "url": "https://github.com/owner/repo/pull/42",
+         "labels": [{"name": n} for n in pr_labels], "closingIssuesReferences": [{"number": 17}]}]))
+    (STUB / "comments-42.json").write_text(json.dumps(pr_comments))
+
+
+card = {"id": 1, "html_url": "c1", "body": CARD_BODY, "user": {"login": "jan", "type": "User"},
+        "created_at": "2026-01-01T10:00:00Z", "updated_at": "2026-01-02T13:00:00Z"}
+reply = {"id": 3, "html_url": "c3", "body": "1A 2B", "user": {"login": "jan", "type": "User"},
+         "created_at": "2026-01-03T10:00:00Z", "updated_at": "2026-01-03T10:00:00Z"}
+limit_fixture([card, round_comment(2), reply])
+r, out = run("handback", "--repo", REPO, keep=True)
+check("handback: a reply after a rework round -> rework_limit_reached true",
+      r.returncode == 0 and out and out[0]["trigger"] == "reply" and out[0]["rework_limit_reached"] is True)
+limit_fixture([round_comment(2)], pr_labels=("agent-rework",))
+r, out = run("handback", "--repo", REPO, keep=True)
+check("handback: agent-rework on a PR after a rework round -> rework_limit_reached true",
+      r.returncode == 0 and out and out[0]["trigger"] == "label" and out[0]["rework_limit_reached"] is True)
+limit_fixture([card], pr_labels=("agent-rework",))
+r, out = run("handback", "--repo", REPO, keep=True)
+check("handback: agent-rework on a PR without a round -> rework_limit_reached false",
+      out and out[0]["trigger"] == "label" and out[0]["rework_limit_reached"] is False)
+
+for name, items, want in [
+        ("a round comment", [card, round_comment(2)], "true"),
+        ("no comment", [], "false"),
+        ("only the card", [card], "false"),
+        ("the heading without the marker line", [round_comment(2, "## Queue runner: rework round")], "false"),
+        ("a quoted round comment", [round_comment(2, f"> {MARKER}\n> ## Queue runner: rework round")], "false"),
+        ("an escalated release (other heading)", [round_comment(2, f"{MARKER}\n## Queue runner: run failed")], "false"),
+        ("a refusal comment", [round_comment(2, f"{MARKER}\nQueue runner: rework limit reached")], "false"),
+        ("a CRLF round comment", [round_comment(2, ROUND_BODY.replace("\n", "\r\n"))], "true")]:
+    limit_fixture(items)
+    r, _ = run("rework-limit", "--repo", REPO, "--pr", "42", keep=True)
+    check(f"rework-limit: {name} -> {want}", r.returncode == 0 and r.stdout.strip() == want)
+limit_fixture([round_comment(2)])
+r, out = run("rework-limit", "--repo", REPO, "--pr", "42", env_extra={"STUB_FAIL": "comments"}, keep=True)
+check("rework-limit: comments error -> exit 3, stage comments",
+      r.returncode == 3 and out and out.get("stage") == "comments")
+r, _ = run("rework-limit", "--repo", REPO, "--pr", "0")
+check("rework-limit: bad --pr -> exit 2, nothing sent", r.returncode == 2 and calls() == [])
+
+M = importlib.util.spec_from_file_location("queue_decision_card", SCRIPT)
+card_module = importlib.util.module_from_spec(M)
+M.loader.exec_module(card_module)
+rework_doc = (BIN.parent / "skills/queue-run/references/rework.md").read_text()
+r4 = rework_doc[rework_doc.index("## R4"):rework_doc.index("## R5")]
+check("REWORK_ROUND_LIMIT is 1 and the round heading is the one is_round reads",
+      card_module.REWORK_ROUND_LIMIT == 1
+      and card_module.ROUND_HEADING == "## Queue runner: rework round")
+check("rework.md R4 posts the round comment with `queue-decision-card.py round`, "
+      "with no hand-written marker or heading (#515 D4)",
+      "queue-decision-card.py round --repo" in r4 and MARKER not in r4
+      and "## Queue runner: rework round" not in rework_doc and "gh pr comment <pr>" not in r4)
+check("rework_limit_reached counts round comments against the limit",
+      card_module.rework_limit_reached([{"body": ROUND_BODY}])
+      and not card_module.rework_limit_reached([{"body": None}, {}]))
+claim_text = (BIN / "queue-claim.sh").read_text()
+check("queue-claim.sh defines no round heading or limit of its own",
+      "## Queue runner: rework round" not in claim_text
+      and not any(l.lstrip().startswith("REWORK_ROUND_LIMIT=") for l in claim_text.splitlines()))
+
+# --- round: the round comment, written by the same constants is_round reads (#515 D4) ---
+
+print("--- round ---")
+ROUND_TEXT = "Addressed: https://github.com/owner/repo/pull/42#pullrequestreview-9\n\nFixed:\n- abc1234: x\n"
+round_file = TMP / "round.md"
+round_file.write_text(ROUND_TEXT)
+ROUND = ["round", "--repo", REPO, "--pr", "42", "--body-file", str(round_file)]
+r, out = run(*ROUND)
+posted = comments()
+check("round: exit 0, one POST, status created with the comment url and id",
+      r.returncode == 0 and out and out.get("status") == "created" and len(of_method("POST")) == 1
+      and out.get("comment_url", "").endswith("#issuecomment-1000") and out.get("comment_id") == 1000)
+check("round: the comment is the marker, the round heading, then the body",
+      posted and posted[0]["body"] == f"{MARKER}\n## Queue runner: rework round\n\n{ROUND_TEXT}")
+r, _ = run("rework-limit", "--repo", REPO, "--pr", "42", keep=True)
+check("round: rework-limit counts the posted comment as a round", r.stdout.strip() == "true")
+check("round: is_round accepts the posted body", card_module.is_round(posted[0]["body"]) if posted else False)
+for name, text in (("a body that starts with the marker", f"{MARKER}\n## Queue runner: rework round\n\nx"),
+                   ("a body that starts with the marker after blank lines", f"\n\n{MARKER}\nx"),
+                   ("an empty body", " \n")):
+    round_file.write_text(text)
+    r, out = run(*ROUND)
+    check(f"round: {name} -> exit 2, nothing sent", r.returncode == 2 and calls() == [])
+r, _ = run("round", "--repo", REPO, "--pr", "42", "--body-file", str(TMP / "nope.md"))
+check("round: a missing body file -> exit 2, nothing sent", r.returncode == 2 and calls() == [])
+round_file.write_text(ROUND_TEXT)
+r, out = run(*ROUND, env_extra={"STUB_FAIL": "create"})
+check("round: create error -> exit 3, stage create",
+      r.returncode == 3 and out and out.get("status") == "failed" and out.get("stage") == "create")
+
 reset_stub()
 (STUB / "issues.json").write_text(json.dumps([{"number": 17, "labels": [{"name": "agent-pr"}]}]))
 r, out = run("handback", "--repo", REPO, env_extra={"STUB_FAIL": "prs"}, keep=True)
 check("handback: prs error -> exit 3, stage prs",
       r.returncode == 3 and out and out.get("stage") == "prs")
+
+# --- the card after the rework limit (#510) ---------------------------------------------
+
+print("--- capped card ---")
+LIMIT_LINE = ("**How to answer:** Rework limit reached: merge, close or take over by hand; "
+              "a reply starts no round.")
+SCOPE_FINDING = "bin/x.sh:3 hint edge case: the hint predates this PR"
+CAPPED_INPUT = {
+    "reason": "re-review BLOCKING", "review_url": REVIEW_URL,
+    "questions": [{"question": "Split the helper?", "options": ["A: yes", "B: no"], "recommendation": "B"}],
+    "scope": [SCOPE_FINDING],
+    "blocking": ["review HIGH: unquoted path (bin/x.sh:3)"],
+    "rejected": ["unquoted path: the value is a constant"]}
+capped_file = write_json("capped.json", CAPPED_INPUT)
+r, _ = run("render", "--input", capped_file, "--human", human_file, "--rework-limit-reached")
+capped_body = r.stdout
+data = data_block(capped_body)
+check("capped render: exit 0, no gh call", r.returncode == 0 and calls() == [])
+check("capped: the explicit and --human questions stay",
+      "### 1. Split the helper?" in capped_body and "### 2. Change the public flag name?" in capped_body
+      and "- **B**: no (recommended)" in capped_body)
+check("capped: no scope question, the scope finding is listed as a line",
+      "Is this finding in the scope" not in capped_body and "Fix it in this PR" not in capped_body
+      and f"- {SCOPE_FINDING}" in capped_body)
+check("capped: no go and no answer example", "`go`" not in capped_body and "e.g. `" not in capped_body)
+check("capped: the rework limit answer line", LIMIT_LINE in capped_body)
+check("capped: the data line says answer none",
+      data == {"version": 1, "answer": "none",
+               "questions": [{"n": 1, "options": ["A", "B"], "recommendation": "B"},
+                             {"n": 2, "options": ["A", "B"], "recommendation": "B"}]})
+check("capped: no em-dash in the card", "—" not in capped_body)
+
+r, _ = run("render", "--input", write_json("capped-derived.json", {
+    "reason": "re-review BLOCKING", "blocking": ["review HIGH: unquoted path (bin/x.sh:3)"],
+    "rejected": ["unquoted path: the value is a constant"]}), "--rework-limit-reached")
+body = r.stdout
+check("capped: no derived rework question, the rejected findings are listed",
+      r.returncode == 0 and "### 1." not in body and "Which side holds?" not in body
+      and "- unquoted path: the value is a constant" in body
+      and "review HIGH: unquoted path" in body)
+check("capped: without questions no go either, answer none",
+      "`go`" not in body and LIMIT_LINE in body
+      and data_block(body) == {"version": 1, "answer": "none", "questions": []})
+
+limit_fixture([round_comment(2)])
+r, out = run(*POST, "--input", capped_file, "--human", human_file, keep=True)
+check("capped post: a PR with a rework round comment gets the capped card",
+      r.returncode == 0 and out and out.get("status") == "created" and out.get("answer") == "none"
+      and cards() and cards()[0]["body"] == capped_body)
+check("capped post: one comments read, one POST", len(of_method("GET")) == 1 and len(of_method("POST")) == 1)
+
+r, _ = run("render", "--input", capped_file, "--human", human_file)
+plain_body = r.stdout
+limit_fixture([{"id": 2, "html_url": "c2", "body": f"{MARKER}\n## Queue runner: review threads",
+                "user": {"login": "jan", "type": "User"}}])
+r, out = run(*POST, "--input", capped_file, "--human", human_file, keep=True)
+check("post without a round comment: the card is the plain render, with its rework options",
+      r.returncode == 0 and out and out.get("answer") == "choices" and cards()
+      and cards()[0]["body"] == plain_body and "Fix it in this PR" in plain_body)
+r, _ = run(*POST, "--input", capped_file, "--rework-limit-reached")
+check("post --rework-limit-reached: exit 2, nothing sent (post reads it itself)",
+      r.returncode == 2 and calls() == [])
+
+limit_fixture([round_comment(2)])
+r, _ = run(*POST, "--input", capped_file, keep=True)
+(STUB / "issues.json").write_text(json.dumps([{"number": 17}]))
+r, out = run("waiting", "--repo", REPO, "--json", keep=True)
+check("waiting --json: a capped card has answer none",
+      r.returncode == 0 and isinstance(out, list) and out and out[0]["answer"] == "none"
+      and out[0]["card_url"].endswith("#issuecomment-1000"))
+r, _ = run("waiting", "--repo", REPO, keep=True)
+check("waiting text: a capped card reads rework limit reached",
+      "- PR #42 (issue #17): rework limit reached, decision card "
+      "https://github.com/owner/repo/pull/42#issuecomment-1000" in r.stdout)
+
+NONE_CARD = {"id": 1, "html_url": "c1", "user": {"login": "jan", "type": "User"},
+             "body": f"{MARKER}\n{CARD_MARKER}\n## card\n"
+                     f"{DATA_PREFIX}{json.dumps({'version': 1, 'answer': 'none', 'questions': []})} -->",
+             "created_at": "2026-01-01T10:00:00Z", "updated_at": "2026-01-02T13:00:00Z"}
+limit_fixture([NONE_CARD, round_comment(2), reply])
+r, out = run("handback", "--repo", REPO, keep=True)
+check("handback: a reply to a none card names the rework limit",
+      r.returncode == 0 and out and out[0]["trigger"] == "reply"
+      and out[0]["answer_problem"] == "the rework limit is reached; the card takes no answer"
+      and out[0]["rework_limit_reached"] is True)
+
+card_text = SCRIPT.read_text()
+check("queue-decision-card.py holds one round heading and one limit definition",
+      card_text.count('"## Queue runner: rework round"') == 1
+      and sum(1 for l in card_text.splitlines() if l.startswith("REWORK_ROUND_LIMIT =")) == 1)
 
 # --- usage errors ----------------------------------------------------------------------
 
@@ -512,6 +745,22 @@ r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True,
 check("--help exits 0", r.returncode == 0)
 check("--help documents the markers, the answer format and the exit codes",
       CARD_MARKER in r.stdout and "1A 2C" in r.stdout and "go" in r.stdout and "Exit codes" in r.stdout)
+check("--help documents rework-limit, the handback field and REWORK_ROUND_LIMIT (#508)",
+      "rework-limit" in r.stdout and "rework_limit_reached" in r.stdout
+      and "REWORK_ROUND_LIMIT" in r.stdout)
+check("--help documents round and its --body-file (#515)",
+      "round   --repo <owner/name> --pr <N> --body-file <file>" in r.stdout
+      and "round:" in r.stdout)
+check("--help documents the capped card (#510)",
+      "--rework-limit-reached" in r.stdout and "none" in r.stdout
+      and "Rework limit reached: merge, close or take over by hand" in r.stdout)
+review_doc = (BIN.parent / "skills/queue-run/references/review-and-fix.md").read_text()
+check("review-and-fix.md describes the capped card",
+      "Rework limit reached: merge, close or take over by hand" in review_doc
+      and '`"answer": "none"`' in review_doc and "--rework-limit-reached" in review_doc)
+for doc in ("skills/queue-run/references/rework.md", "docs/escalation-list.md"):
+    check(f"{doc} names the rework cap REWORK_ROUND_LIMIT",
+          "REWORK_ROUND_LIMIT" in (BIN.parent / doc).read_text())
 
 tmp.cleanup()
 

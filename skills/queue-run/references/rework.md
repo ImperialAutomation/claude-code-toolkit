@@ -19,9 +19,24 @@ no `needs-human`, still works (`<toolkit-root>/docs/escalation-list.md`,
 `<toolkit-root>` printed by `~/.claude/bin/toolkit-root.sh`). The loop pushes to
 the existing PR branch and never opens a PR.
 
+A PR gets one rework round (#503 D4, #508): `REWORK_ROUND_LIMIT = 1` in
+`queue-decision-card.py`, counted by the round comments of R4 step 3. A
+hand-back of a PR that already has one is refused by `claim --rework`
+itself, before any label moves, in this order (#515): the PR in
+`queue:needs-decision`, one `<!-- queue-runner -->` comment on the PR
+("rework limit reached (`REWORK_ROUND_LIMIT` round): merge, close or take over
+by hand"), `agent-rework` off the PR and then off its issues, which get
+`needs-human` instead (so `queue-decision-card.py waiting` lists the PR), a
+line on stderr. Such an
+issue is never printed, so this reference never runs for it; the claim goes
+on with the next candidate. The human merges, closes or takes over the PR.
+
 The sub-agents are the **Fix round** and the **Reviewer** of
-`~/.claude/skills/queue-run/references/review-and-fix.md`, with unchanged
-inputs; Read that file before the first spawn. While one of them runs, the
+`~/.claude/skills/queue-run/references/review-and-fix.md`, with the inputs
+named there; Read that file before the first spawn. The fix round gets
+`<thread-budget>` = `THREAD_BUDGET` of the "Limits" table in `SKILL.md`.
+`HIGH_THRESHOLD` plays no part here: a rework has no first review, and its
+one re-review is final anyway. While one of them runs, the
 "Sub-agent running" rule of "Pacing" holds.
 
 ## R1: Issue and PR
@@ -60,7 +75,7 @@ output.
 Save the four lists (each line one JSON object):
 
 ```bash
-~/.claude/bin/gh-save.sh /tmp/<project>-queue-rework-<N>-reviews.json api repos/{owner}/{repo}/pulls/<pr>/reviews --paginate --jq '.[] | {url: .html_url, at: .submitted_at, id, state, marker: ((.body // "") | startswith("<!-- queue-runner -->"))}'
+~/.claude/bin/gh-save.sh /tmp/<project>-queue-rework-<N>-reviews.json api repos/{owner}/{repo}/pulls/<pr>/reviews --paginate --jq '.[] | {url: .html_url, at: .submitted_at, id, state, commit: .commit_id, verdict: ((.body // "") | contains("**/pre-merge verdict: ")), marker: ((.body // "") | startswith("<!-- queue-runner -->"))}'
 ~/.claude/bin/gh-save.sh /tmp/<project>-queue-rework-<N>-inline.json api repos/{owner}/{repo}/pulls/<pr>/comments --paginate --jq '.[] | {url: .html_url, at: .created_at, review: .pull_request_review_id, marker: ((.body // "") | startswith("<!-- queue-runner -->"))}'
 ~/.claude/bin/gh-save.sh /tmp/<project>-queue-rework-<N>-pr-comments.json api repos/{owner}/{repo}/issues/<pr>/comments --paginate --jq '.[] | {url: .html_url, at: .created_at, marker: ((.body // "") | startswith("<!-- queue-runner -->"))}'
 ~/.claude/bin/gh-save.sh /tmp/<project>-queue-rework-<N>-issue-comments.json api repos/{owner}/{repo}/issues/<N>/comments --paginate --jq '.[] | {url: .html_url, at: .created_at, marker: ((.body // "") | startswith("<!-- queue-runner -->"))}'
@@ -91,6 +106,12 @@ is, one URL per line:
 Empty: start no sub-agent. Comment on the issue as in R1 that there is no
 review input since the cutoff, and release as escalated (R5).
 
+`<reviewed-sha>`, where the re-review of R4 starts (#507 D3), is the
+`commit` of the last review with `verdict: true` (the last `/pre-merge`
+review of the PR, before or after the cutoff). When there is none, the
+re-review is a full one with the same body opt-in:
+`<pre-merge-args>` = `<pr> --medium-low-in-body --post`.
+
 ## R4: Fix round, re-review, round comment
 
 1. Spawn the **Fix round** with `<N>`, `<title>`, `<repo>`, `<pr>`,
@@ -102,36 +123,38 @@ review input since the cutoff, and release as escalated (R5).
 2. Read the labels as in Step 5 now, before any re-review: `needs-human` on
    the issue at this point can only come from the fix round (the claim
    required it absent), so it counts as `ESCALATED`. Note it for R5.
-   `FIXED` without that label: spawn the **Reviewer** with the same inputs
-   (the re-review); measure it into `-review-1`. Exactly one fix round for
-   the review input. `ESCALATED` (reported, or by the label), `FAILED` or no
+   `FIXED` without that label: spawn the **Reviewer** as the delta
+   re-review, `<pre-merge-args>` = `<pr> --since <reviewed-sha>
+   --medium-low-in-body --post` (R3); measure it into `-review-1`. Exactly
+   one fix round for the review input and one re-review, whose verdict is
+   final: no thread round follows it, since it opens no MEDIUM/LOW thread
+   (#503 D2). `ESCALATED` (reported, or by the label), `FAILED` or no
    report: no re-review and no round comment, so a retry or the human's
    answer sees the same input again; go to R5.
-   Re-review `APPROVE`: the **second thread round** of "After the fix
-   round" in `review-and-fix.md` (#444, D1), with the fix sub-agent
-   measured into `-fix-2` and a final re-review (only on `OUTSIDE_THREADS:
-   yes` or `TESTS: red`) into `-review-2`. Read the labels again after
-   `-fix-2`, as above: `needs-human` now counts as the second round's
-   `ESCALATED`. After a final re-review `APPROVE`, list and count the
-   unanswered review-app threads once more, as there. Its outcome replaces
-   the re-review's and the fix round's in R5, as in Step 5.
 3. After a `FIXED`, the loop session posts the round comment (D8): Write
-   `/tmp/<project>-queue-rework-round-<N>.md`, then
-   `gh pr comment <pr> --body-file /tmp/<project>-queue-rework-round-<N>.md`.
-   It is built from the `ROUND` lines of the fix report and the re-review:
+   only its body to `/tmp/<project>-queue-rework-round-<N>.md`, then post it
+   with the script, which puts the marker line and the round heading above
+   it (#515 D4):
+
+```bash
+~/.claude/bin/cmd-save.sh /tmp/<project>-queue-rework-round-<N>-result.json ~/.claude/bin/queue-decision-card.py round --repo <owner/name> --pr <pr> --body-file /tmp/<project>-queue-rework-round-<N>.md
+```
+
+   Exit 3 (a gh error, `"stage": "create"` in the result) is a failed
+   release (R5) with that result; exit 2 means the body file is empty or
+   starts with the marker: fix the file and post again. The body is built
+   from the `ROUND` lines of the fix report and the re-review:
 
 ```
-<!-- queue-runner -->
-## Queue runner: rework round
-
 Addressed: <the <comments> URLs>
 Re-review: <VERDICT> <REVIEW_URL>, or "not posted: <ERROR>"
 Review threads: <replied> replied, <resolved> resolved, <open> open
-Second thread round: <THREADS line of the -fix-2 report; final re-review <VERDICT> <REVIEW_URL> when one ran>, or "none"
 
 Fixed:
 - <sha>: <finding>
 Rejected:
+- <finding>: <reason>
+Won't fix:
 - <finding>: <reason>
 Left for the human (the questions are on the decision card, R5):
 - <finding>: <question>; options: <options>; recommendation: <one>
@@ -142,11 +165,18 @@ Follow-ups (out of scope, not blocking):
 
 `Review threads` is the THREADS line of the fix report (#430): the fix
 round answers every open thread of the review app, not only those of the
-input since the cutoff, and resolves a rejected one; a human reviewer's
-rejected thread stays open. The second thread round's `ROUND` lines join the
-lists below. A heading with no entries says `none`. A `left (scope)` line counts as a
-`left` finding in R5; a `followup` line never does. The marker line comes first: R3 of the
-next round finds the cutoff by it.
+input since the cutoff, triages a MEDIUM/LOW one by effort and impact within
+`THREAD_BUDGET` (#503 D1) and resolves a rejected, won't fix or follow-up
+one; a human reviewer's rejected thread stays open. A heading with no
+entries says `none`. Only a blocking finding (or a human's comment) is ever
+left for the human; a `left (scope)` line counts as a `left` finding in R5;
+a `followup` or `wontfix` line never does. The marker line that `round`
+writes first is how R3 of the next round finds the cutoff. The marker line
+and the heading are also what `queue-decision-card.py` counts against
+`REWORK_ROUND_LIMIT`; `round` writes them from the same constants, so never
+write them by hand or post the comment with `gh pr comment`. Once this comment
+is posted, the PR had its rework round and `claim --rework` refuses the next
+hand-back. A round without `FIXED` posts none, so it keeps its retry.
 
 Tokens: sum the files that measured, as in Step 4c, into `-review.json` and
 `-fix.json`, and both phases into `/tmp/<project>-queue-tokens-<N>.json` when
@@ -173,15 +203,11 @@ no first review: leave out `--review` and `--review-findings`.
 | No open PR, more than one, or no review input (R1, R3) | `release <N> escalated` (adds `needs-human`) |
 | First fix round `ESCALATED`, or `needs-human` set by it (the R4 step 2 read, before any re-review) | `release <N> escalated` |
 | Worktree not usable (R2), first fix round `FAILED` or no report | `release <N> failed /tmp/<project>-queue-failure-<N>.md` |
-| Re-review `BLOCKING`, `HUMAN` (its own `needs-human` included) or not posted, or a `left` finding, or after a second thread round: its `ESCALATED` (reported, or by the label read after `-fix-2`), `FAILED` or no report, a failed reply, a review-app thread still open (its THREADS `open` above 0, or the list after its final re-review counts one), or a failed thread list | `release <N> rework <pr-url> /tmp/<project>-queue-review-<N>.md` |
+| Re-review `BLOCKING`, `HUMAN` (its own `needs-human` included) or not posted, or a `left` finding (only a blocking finding or a human's comment is ever `left`), a failed thread reply (THREADS `failed` is not `none`) or a review-app thread still open (THREADS `open` above 0) | `release <N> rework <pr-url> /tmp/<project>-queue-review-<N>.md` |
 | Re-review `APPROVE` and none of the above | `release <N> rework <pr-url>` |
 
-After a second thread round, "re-review" in these rows is the last one (its
-final re-review, or the re-review it followed when D2 asked for none), and a
-`left` finding of either round counts. The first round was `FIXED` then, so
-a second round that escalates or fails is a `rework` release with a note, and
-its round comment (R4 step 3) is posted: the first round's work is not
-redone.
+MEDIUM/LOW findings alone never give a note: the fix round settled each one
+(#503 D1), and the re-review lists its new ones in its body.
 
 `rework` swaps `agent-rework` for `agent-pr` and makes the PR ready for
 review with `queue:ready`; with the note it adds `needs-human`, puts the note
@@ -193,24 +219,25 @@ still `queue:working` (#470). A PR that closes several issues stays
 its final state. Before a `rework`
 release with a note, post the PR's decision card ("Decision card" in
 `review-and-fix.md`; the questions of the `left` lines, `scope` for the `left (scope)` ones, `--gates` and the
-`rejected` lines for a `BLOCKING` re-review, `--human` for a `HUMAN` one).
+`rejected` lines of blocking findings for a `BLOCKING` re-review, `--human` for a `HUMAN` one).
 Then write the note with the Write tool: the re-review verdict and URL, the
 round comment's URL, the decision card's URL and each `left` finding. `escalated` and `failed` keep `agent-rework`: a first
 failure gets its one retry through the next `claim --rework`, a second one
 adds `needs-human` (D5). A release with `needs-human` waits for the human's
 next hand-back on the PR; the claim only counts a reply posted after the
 loop's last marker comment on the PR or the issue, so the reply this round
-answered never starts another. Every rework release counts toward `--budget` (D2).
+answered never starts another. After a `rework` release the PR has its
+round comment, so it reached `REWORK_ROUND_LIMIT`: a later hand-back is
+refused by `claim --rework` (see the intro), and the PR is the human's to
+merge, close or take over. Every rework release counts toward `--budget` (D2).
 Then `queue-budget.sh worked` as in Step 5.
 
 ## Report line (Step 7)
 
-`queue: #<N> rework PR <url> [review: APPROVE] (fixed 3, rejected 1, left 0; threads 4 replied, 4 resolved, 0 open) (<summary>; review out <x>, fix out <y>) [budget 4/10]`
+`queue: #<N> rework PR <url> [review: APPROVE] (fixed 3, won't fix 1, rejected 1, left 0; threads 5 replied, 5 resolved, 0 open) (<summary>; review out <x>, fix out <y>) [budget 4/10]`
 
 The counts are the `ROUND` lines, the thread counts the THREADS line of the
-fix report; a second thread round adds its counts after them (`threads 4
-replied, 4 resolved, 0 open -> threads 2 replied, 2 resolved, 0 open`).
-Other outcomes in the same place:
+fix report. Other outcomes in the same place:
 `[review: BLOCKING, needs-human]`, `[review: HUMAN, needs-human]`,
 `[review: APPROVE, needs-human (left 1)]`,
 `[review: not posted (<reason>), needs-human]`. Without a fix round:

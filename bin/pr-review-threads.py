@@ -5,9 +5,10 @@ reply on one with the queue-runner marker, resolving it when it was fixed or
 moved to a follow-up issue (#379).
 
 Usage:
-  pr-review-threads.py list  --repo <owner/name> --pr <N> [--app] [--rejected]
+  pr-review-threads.py list  --repo <owner/name> --pr <N> [--app] [--rejected | --all]
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] fixed <sha>
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] [--resolve] rejected <reason>
+  pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] wontfix <reason>
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] left
   pr-review-threads.py reply --repo <owner/name> --thread <id> [--app] followup <#N|issue url>
 
@@ -36,6 +37,22 @@ one JSON list on stdout:
   /pre-merge --post matches a re-review's findings against them, so a finding
   that still holds is answered in that thread instead of a new one.
 
+  --all (#506) lists every review-app thread (app_thread true) of the PR,
+  resolved or not, instead: the status of an earlier review for a delta
+  review (/pre-merge --since). Threads with a human in them are left out.
+  Each entry gets two more keys:
+
+    "status"     "still open" when the thread is unresolved; for a resolved
+                 one, the outcome of the last queue-runner reply: "fixed"
+                 (fixed in <sha>), "rejected" (rejected:), "won't fix"
+                 (won't fix:) or "follow-up" (followup:); "resolved" when
+                 that reply names no outcome (left:, a re-review's "Still
+                 applies") or there is none (resolved by hand), never an
+                 outcome of an older reply (#515)
+    "fixed_sha"  the <sha> of a "fixed" thread, else null
+
+  --rejected and --all exclude each other.
+
   "rejected_before" (#444) is true when any comment of the thread is a
   queue-runner `rejected:` reply. On an open review-app thread it means a
   re-review reopened a rejection (or its resolve failed): the fix round never
@@ -63,13 +80,17 @@ rework.md) never reads it as review input. The outcome fixes the text:
   fixed <sha>        "fixed in <sha>", then the thread is resolved
   rejected <reason>  "rejected: <reason>", the thread stays open; with
                      --resolve it is resolved after the reply
+  wontfix <reason>   "won't fix: <reason>", then the thread is resolved
+                     (#506, #507 D1): the finding holds but is not worth
+                     fixing in this PR (a MEDIUM/LOW one). Unlike rejected,
+                     it never counts as rejected_before
   left               "left: see decision card", the thread stays open
   followup <#N|url>  "followup: out of scope for this PR, tracked in <#N|url>",
                      then the thread is resolved (#379): the follow-up issue
                      owns the finding now, not the PR. Only an outcome that
-                     ends the PR's part resolves (fixed, followup, and
-                     rejected --resolve); left and a plain rejected wait for a
-                     human, so they stay open
+                     ends the PR's part resolves (fixed, wontfix, followup,
+                     and rejected --resolve); left and a plain rejected wait
+                     for a human, so they stay open
 
   Result on stdout:
     {"status": "replied", "thread": "...", "outcome": "fixed",
@@ -87,11 +108,12 @@ the reply is on the thread but the resolve failed). The stage "unresolve"
 comes only from reply() with reopen=True, never from the CLI.
 
 Exit codes:
-  0  listed, or replied (and resolved for fixed, followup and
+  0  listed, or replied (and resolved for fixed, wontfix, followup and
      rejected --resolve)
-  2  usage error (unknown outcome, sha not hex, empty reason, followup
-     without an issue, --resolve on an outcome other than rejected, bad
-     --repo or --pr); nothing was sent, stderr says why
+  2  usage error (unknown outcome, sha not hex, empty reason of rejected or
+     wontfix, followup without an issue, --resolve on an outcome other than
+     rejected, --rejected with --all, bad --repo or --pr); nothing was sent,
+     stderr says why
   3  a gh or GitHub GraphQL error; see the JSON result
 """
 
@@ -115,15 +137,26 @@ AUTHOR_TYPE_BOT = "Bot"
 
 OUTCOME_FIXED = "fixed"
 OUTCOME_REJECTED = "rejected"
+OUTCOME_WONTFIX = "wontfix"
 OUTCOME_LEFT = "left"
 OUTCOME_FOLLOWUP = "followup"
-OUTCOMES = (OUTCOME_FIXED, OUTCOME_REJECTED, OUTCOME_LEFT, OUTCOME_FOLLOWUP)
+OUTCOMES = (OUTCOME_FIXED, OUTCOME_REJECTED, OUTCOME_WONTFIX, OUTCOME_LEFT, OUTCOME_FOLLOWUP)
 # After these the PR no longer owns the finding, so the thread is resolved.
-RESOLVING_OUTCOMES = (OUTCOME_FIXED, OUTCOME_FOLLOWUP)
+RESOLVING_OUTCOMES = (OUTCOME_FIXED, OUTCOME_WONTFIX, OUTCOME_FOLLOWUP)
 # --resolve opts in to resolving after these (#430, D1: a rejected thread of the review app).
 OPT_IN_RESOLVING_OUTCOMES = (OUTCOME_REJECTED,)
+FIXED_PREFIX = "fixed in"
+WONTFIX_PREFIX = "won't fix:"
 LEFT_TEXT = "left: see decision card"
 FOLLOWUP_PREFIX = "followup: out of scope for this PR, tracked in"
+
+# Status of a review-app thread under list --all (#506), for a delta review.
+THREAD_FIXED = "fixed"
+THREAD_REJECTED = "rejected"
+THREAD_WONTFIX = "won't fix"
+THREAD_FOLLOWUP = "follow-up"
+THREAD_STILL_OPEN = "still open"
+THREAD_RESOLVED = "resolved"
 # A follow-up issue: "#123" or its GitHub issue URL.
 ISSUE_REF = re.compile(r"^(#\d+|https://github\.com/[^/\s]+/[^/\s]+/issues/\d+)$")
 
@@ -134,6 +167,10 @@ STAGE_REPLY = "reply"
 STAGE_RESOLVE = "resolve"
 STAGE_UNRESOLVE = "unresolve"
 REJECTED_PREFIX = f"{OUTCOME_REJECTED}:"
+# The reply text that ends a resolved thread -> its list --all status
+# ("fixed in" is matched apart: it carries the sha).
+OUTCOME_STATUSES = ((REJECTED_PREFIX, THREAD_REJECTED), (WONTFIX_PREFIX, THREAD_WONTFIX),
+                    (FOLLOWUP_PREFIX, THREAD_FOLLOWUP))
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -205,11 +242,15 @@ def outcome_text(outcome, value=None):
     if outcome == OUTCOME_FIXED:
         if not SHA.match(value):
             raise Usage(f"fixed needs a commit sha (7 to 40 lowercase hex), got {value!r}")
-        return f"fixed in {value}"
+        return f"{FIXED_PREFIX} {value}"
     if outcome == OUTCOME_REJECTED:
         if not value:
             raise Usage("rejected needs a reason")
-        return f"rejected: {value}"
+        return f"{REJECTED_PREFIX} {value}"
+    if outcome == OUTCOME_WONTFIX:
+        if not value:
+            raise Usage("wontfix needs a reason")
+        return f"{WONTFIX_PREFIX} {value}"
     if outcome == OUTCOME_LEFT:
         if value:
             raise Usage("left takes no text: the question goes on the decision card")
@@ -245,12 +286,15 @@ def is_app_thread(comments):
                for c in comments[1:])
 
 
+def runner_text(comment):
+    """The text of a queue-runner reply after its marker, or None for any other comment."""
+    body = comment["body"] or ""
+    return body[len(MARKER):].strip() if body.startswith(MARKER) else None
+
+
 def is_runner_rejection(comment):
     """True when the comment is a queue-runner `rejected:` reply."""
-    body = comment["body"] or ""
-    if not body.startswith(MARKER):
-        return False
-    return body[len(MARKER):].strip().startswith(REJECTED_PREFIX)
+    return (runner_text(comment) or "").startswith(REJECTED_PREFIX)
 
 
 def is_rejected_by_runner(comments):
@@ -258,10 +302,28 @@ def is_rejected_by_runner(comments):
     return bool(comments) and is_runner_rejection(comments[-1])
 
 
-def list_threads(run, repo, pr, rejected=False):
+def thread_status(resolved, comments):
+    """(status, fixed sha or None) of a thread for list --all (#506): the
+    outcome of the most recent queue-runner reply; one that names none (left:,
+    a re-review) gives resolved, never an older outcome (#515)."""
+    if not resolved:
+        return THREAD_STILL_OPEN, None
+    text = next((t for t in map(runner_text, reversed(comments)) if t is not None), "")
+    if text.startswith(f"{FIXED_PREFIX} "):
+        return THREAD_FIXED, text[len(FIXED_PREFIX):].strip()
+    for prefix, status in OUTCOME_STATUSES:
+        if text.startswith(prefix):
+            return status, None
+    return THREAD_RESOLVED, None
+
+
+def list_threads(run, repo, pr, rejected=False, all_app=False):
     """The unresolved review threads of the PR, in the list shape of --help; with
     rejected, also the resolved review-app threads the queue runner rejected
-    (#444, D2)."""
+    (#444, D2); with all_app, every review-app thread instead, resolved or not,
+    with its status (#506)."""
+    if rejected and all_app:
+        raise Usage("rejected and all exclude each other")
     owner, name = repo.split("/", 1)
     threads, cursor = [], None
     while True:
@@ -279,15 +341,21 @@ def list_threads(run, repo, pr, rejected=False):
                          "url": c.get("url"), "body": c.get("body", "")}
                         for c in node["comments"]["nodes"]]
             app_thread = is_app_thread(comments)
-            if resolved and not (rejected and app_thread and is_rejected_by_runner(comments)):
+            if all_app:
+                if not app_thread:
+                    continue
+            elif resolved and not (rejected and app_thread and is_rejected_by_runner(comments)):
                 continue
-            threads.append({
+            entry = {
                 "id": node["id"], "path": node.get("path"), "line": node.get("line"),
                 "original_line": node.get("originalLine"), "outdated": bool(node.get("isOutdated")),
                 "app_thread": app_thread, "resolved": resolved,
                 "rejected_before": any(is_runner_rejection(c) for c in comments),
                 "comments": comments,
-            })
+            }
+            if all_app:
+                entry["status"], entry["fixed_sha"] = thread_status(resolved, comments)
+            threads.append(entry)
         info = page["pageInfo"]
         if not info.get("hasNextPage"):
             return threads
@@ -370,8 +438,11 @@ def main(argv=None):
     p_list.add_argument("--repo", required=True, type=repo_arg)
     p_list.add_argument("--pr", required=True, type=pr_arg)
     p_list.add_argument("--app", action="store_true")
-    p_list.add_argument("--rejected", action="store_true",
-                        help="also the resolved review-app threads the queue runner rejected")
+    which = p_list.add_mutually_exclusive_group()
+    which.add_argument("--rejected", action="store_true",
+                       help="also the resolved review-app threads the queue runner rejected")
+    which.add_argument("--all", action="store_true", dest="all_app",
+                       help="every review-app thread, resolved or not, with its status")
     p_reply = sub.add_parser("reply", help="reply on a thread with the queue-runner marker")
     p_reply.add_argument("--repo", required=True, type=repo_arg)
     p_reply.add_argument("--thread", required=True)
@@ -379,13 +450,15 @@ def main(argv=None):
     p_reply.add_argument("--resolve", action="store_true",
                          help="resolve after the reply; only with rejected")
     p_reply.add_argument("outcome", choices=OUTCOMES)
-    p_reply.add_argument("value", nargs="*", help="the sha (fixed), the reason (rejected) or the issue (followup)")
+    p_reply.add_argument("value", nargs="*",
+                         help="the sha (fixed), the reason (rejected, wontfix) or the issue (followup)")
     args = parser.parse_args(argv)
 
     run = gh_runner(args.repo, args.app)
     try:
         if args.command == "list":
-            print(json.dumps(list_threads(run, args.repo, args.pr, rejected=args.rejected), indent=2))
+            print(json.dumps(list_threads(run, args.repo, args.pr, rejected=args.rejected,
+                                          all_app=args.all_app), indent=2))
             return EXIT_OK
         if not args.thread.strip():
             raise Usage("--thread must not be empty")

@@ -15,7 +15,9 @@ page, with each comment's author_type and the thread's app_thread (#430); each r
 resolve for fixed, followup and rejected --resolve only; --app goes through the token script; usage errors
 send nothing; failures are a JSON result with exit 3; list --rejected adds the
 resolved review-app threads the runner rejected, and reply(reopen=True)
-unresolves a thread before the reply (#444).
+unresolves a thread before the reply (#444); list --all lists every
+review-app thread with its status, and reply wontfix always resolves with
+a text list --all reads back as won't fix (#506).
 
 When adding a case, check it actually constrains the script: break the rule
 in pr-review-threads.py, confirm THIS test goes red, then revert.
@@ -155,7 +157,21 @@ PAGES = [
                thread("PRRT_fixed", resolved=True, comment_id=108,
                       later=[(HUMAN, f"{MARKER}\nfixed in abc1234")]),
                thread("PRRT_rej_then_human", resolved=True, comment_id=109,
-                      later=[(HUMAN, f"{MARKER}\nrejected: by design"), (HUMAN, "ok, agreed")])]},
+                      later=[(HUMAN, f"{MARKER}\nrejected: by design"), (HUMAN, "ok, agreed")]),
+               # Resolved review-app threads for list --all (#506).
+               thread("PRRT_wontfix", resolved=True, comment_id=111,
+                      later=[(HUMAN, f"{MARKER}\nwon't fix: not worth it")]),
+               thread("PRRT_followup", resolved=True, comment_id=112,
+                      later=[(HUMAN, f"{MARKER}\nfollowup: out of scope for this PR, tracked in #9")]),
+               thread("PRRT_fixed_rereview", resolved=True, comment_id=113,
+                      later=[(HUMAN, f"{MARKER}\nfixed in def5678"),
+                             (APP, "Still applies at this re-review: x")]),
+               # A re-review answered a rejection, a later round left it, a human
+               # resolved it (#515): no outcome after the rejection holds.
+               thread("PRRT_rereviewed", resolved=True, comment_id=114,
+                      later=[(HUMAN, f"{MARKER}\nrejected: by design"),
+                             (HUMAN, f"{MARKER}\nStill applies at this re-review:\n\nx"),
+                             (HUMAN, f"{MARKER}\nleft: see decision card")])]},
 ]
 (STUB / "pages.json").write_text(json.dumps(PAGES))
 
@@ -256,6 +272,41 @@ check("list --rejected: the rejected thread is rejected_before",
 check("list --rejected: a resolved thread fixed, or one a human answered after the rejection, "
       "is not listed", "PRRT_fixed" not in ids and "PRRT_rej_then_human" not in ids)
 
+print("--- list --all (#506) ---")
+r, out = run("list", "--repo", "owner/repo", "--pr", "42")
+check("list without --all: no status keys", isinstance(out, list)
+      and all("status" not in t and "fixed_sha" not in t for t in out))
+r, out = run("list", "--repo", "owner/repo", "--pr", "42", "--all")
+ids = [t["id"] for t in out] if isinstance(out, list) else []
+check("list --all: exit 0", r.returncode == 0)
+check("list --all: every review-app thread, resolved or not, none with a human in it",
+      ids == ["PRRT_open", "PRRT_done", "PRRT_old", "PRRT_ours", "PRRT_reopened", "PRRT_rejected",
+              "PRRT_fixed", "PRRT_wontfix", "PRRT_followup", "PRRT_fixed_rereview",
+              "PRRT_rereviewed"])
+by_id = {t["id"]: t for t in out or []}
+check("list --all: each entry carries its resolved state",
+      by_id.get("PRRT_done", {}).get("resolved") is True
+      and by_id.get("PRRT_open", {}).get("resolved") is False)
+status = {t["id"]: (t.get("status"), t.get("fixed_sha")) for t in out or []}
+check("list --all: an unresolved thread is still open, a reopened rejection too",
+      status.get("PRRT_open") == ("still open", None) and status.get("PRRT_old") == ("still open", None)
+      and status.get("PRRT_ours") == ("still open", None)
+      and status.get("PRRT_reopened") == ("still open", None))
+check("list --all: fixed with its sha", status.get("PRRT_fixed") == ("fixed", "abc1234"))
+check("list --all: a later review-app comment without the marker leaves the outcome",
+      status.get("PRRT_fixed_rereview") == ("fixed", "def5678"))
+check("list --all (#515): the last queue-runner reply decides; one without an outcome "
+      "(a re-review, left:) is resolved, not an older rejected",
+      status.get("PRRT_rereviewed") == ("resolved", None))
+check("list --all: rejected, won't fix and follow-up",
+      status.get("PRRT_rejected") == ("rejected", None)
+      and status.get("PRRT_wontfix") == ("won't fix", None)
+      and status.get("PRRT_followup") == ("follow-up", None))
+check("list --all: a thread resolved without a queue-runner outcome is resolved",
+      status.get("PRRT_done") == ("resolved", None))
+check("list --all: a won't fix thread is not rejected_before",
+      by_id.get("PRRT_wontfix", {}).get("rejected_before") is False)
+
 r, out = run("list", "--repo", "owner/repo", "--pr", "42", env_extra={"STUB_FAIL": "list"})
 check("list: gh error -> exit 3, status failed, stage list",
       r.returncode == 3 and out and out.get("status") == "failed" and out.get("stage") == "list"
@@ -309,6 +360,27 @@ check("left: exit 0, reply 'left: see decision card' with the marker",
       r.returncode == 0 and body == f"{MARKER}\nleft: see decision card")
 check("left: the thread stays open (no resolve)", of_kind("resolve") == [])
 
+print("--- reply wontfix (#506, D5) ---")
+r, out = run(*REPLY, "wontfix", "cosmetic,", "not", "worth", "a", "round")
+replies, resolves = of_kind("reply"), of_kind("resolve")
+body = replies[0]["input"]["variables"]["body"] if replies else ""
+check("wontfix: exit 0, reply \"won't fix: <reason>\" with the marker",
+      r.returncode == 0 and body == f"{MARKER}\nwon't fix: cosmetic, not worth a round")
+check("wontfix: the thread is always resolved, after the reply",
+      len(resolves) == 1 and resolves[0]["input"]["variables"]["thread"] == "PRRT_open"
+      and calls().index(replies[0]) < calls().index(resolves[0]))
+check("wontfix: the result says resolved", out and out.get("resolved") is True
+      and out.get("outcome") == "wontfix")
+# The text the reply wrote is the text list --all reads back.
+saved_pages = (STUB / "pages.json").read_text()
+(STUB / "pages.json").write_text(json.dumps([{
+    "pageInfo": {"hasNextPage": False, "endCursor": None},
+    "nodes": [thread("PRRT_open", resolved=True, comment_id=120, later=[(HUMAN, body)])]}]))
+r, out = run("list", "--repo", "owner/repo", "--pr", "42", "--all")
+check("wontfix: list --all reports the thread it replied on as won't fix",
+      isinstance(out, list) and [(t["id"], t["status"]) for t in out] == [("PRRT_open", "won't fix")])
+(STUB / "pages.json").write_text(saved_pages)
+
 # --- reply: followup (#379) -----------------------------------------------------------
 
 print("--- reply followup ---")
@@ -351,6 +423,11 @@ for name, args in [("fixed without sha", [*REPLY, "fixed"]),
                    ("--resolve on fixed", [*REPLY, "--resolve", "fixed", "abc1234"]),
                    ("--resolve on left", [*REPLY, "--resolve", "left"]),
                    ("--resolve on followup", [*REPLY, "--resolve", "followup", "#123"]),
+                   ("wontfix without reason", [*REPLY, "wontfix"]),
+                   ("wontfix with a blank reason", [*REPLY, "wontfix", " "]),
+                   ("--resolve on wontfix", [*REPLY, "--resolve", "wontfix", "why"]),
+                   ("list --all with --rejected",
+                    ["list", "--repo", "owner/repo", "--pr", "42", "--all", "--rejected"]),
                    ("empty thread", ["reply", "--repo", "owner/repo", "--thread", " ", "left"]),
                    ("bad --repo", ["list", "--repo", "repo", "--pr", "42"]),
                    ("bad --pr", ["list", "--repo", "owner/repo", "--pr", "0"]),
@@ -431,6 +508,9 @@ check("--help documents the marker, the outcomes and the exit codes",
       and "Exit codes" in r.stdout)
 check("--help documents --resolve for rejected", "--resolve" in r.stdout)
 check("--help documents list --rejected", "--rejected" in r.stdout)
+check("--help documents list --all, its statuses and the wontfix outcome",
+      "--all" in r.stdout and "still open" in r.stdout and "won't fix: <reason>" in r.stdout
+      and "wontfix <reason>" in r.stdout)
 
 tmp.cleanup()
 

@@ -1,7 +1,7 @@
 ---
 name: pre-merge
 description: Combined quality gate that orchestrates review, tests, verification, and AC checks before merge
-argument-hint: "[PR-number] [--post]"
+argument-hint: "[PR-number] [--since <sha>] [--post] [--medium-low-in-body]"
 user-invocable: true
 ---
 
@@ -15,6 +15,8 @@ The reviewer role: orchestrates every quality check into one gate report with on
 - **A PR number**: scope to that PR's changes
 - **Empty**: scope to current branch vs base branch
 - **`--post`** (with a PR number only): after the report, run Phase 10. Without it, nothing is written to GitHub.
+- **`--since <sha>`** (with a PR number only): **delta mode**, a re-review of `<sha>..HEAD`, where `<sha>` is the head commit an earlier review of this PR reviewed. Only the two reviews (Phase 2 and 3) are narrowed to the delta; tests, runtime, acceptance and escalation run as in a full review, because the verdict still covers the whole PR. Delta mode also reports the status of every review-app thread of the PR (Phase 8a). Without `--since` the review is a full one, exactly as before.
+- **`--medium-low-in-body`** (with `--post` only): Phase 10 passes it to `pre-merge-post.py`, so MEDIUM/LOW findings open no thread (see Phase 10).
 
 The local phases (review, tests, escalation check) read the checked-out tree, so for a PR number the PR's head branch should be checked out. When `HEAD` is not the PR head, say so at the top of the report.
 
@@ -35,12 +37,15 @@ Every file this skill writes is unique per project and PR, so two reviews can ru
 | `/tmp/<project>-pre-merge-report-<key>.md` | The Phase 9 report, the review body (Phase 10) |
 | `/tmp/<project>-pre-merge-human-<key>.json` | `HUMAN` decisions for the review (Phase 10) |
 | `/tmp/<project>-pre-merge-threads-<key>.json` | Open review threads of the PR (Phase 8, `--post` only) |
+| `/tmp/<project>-pre-merge-app-threads-<key>.json` | Every review-app thread of the PR with its status (Phase 8a, `--since` only) |
 
 ### If PR number provided:
 ```bash
-~/.claude/bin/gh-save.sh /tmp/<project>-pre-merge-pr-<key>.json pr view <PR> --json number,title,body,baseRefName,headRefName,files
+~/.claude/bin/gh-save.sh /tmp/<project>-pre-merge-pr-<key>.json pr view <PR> --json number,title,body,baseRefName,headRefName,headRefOid,files
 ```
-Read that file to get the base branch, head branch, changed files, and PR body.
+Read that file to get the base branch, head branch, head commit (`headRefOid`), changed files, and PR body.
+
+**Delta mode (`--since <sha>`):** the delta is `<sha>..<headRefOid>`. Both commits must be in the local repository (`git cat-file -e <sha>^{commit}`; fetch the PR head when it is not). When the local `HEAD` is not `headRefOid`, say so at the top of the report, as for a full review.
 
 ### If no PR number:
 ```bash
@@ -57,7 +62,7 @@ Store: `repo` (`owner/name`), `base_branch`, `head_branch`, `changed_files`, `pr
 
 Run the `/review` skill logic on the branch changes:
 
-1. Get the diff: `git diff $(git merge-base HEAD <base_branch>)..HEAD`
+1. Get the diff: `git diff $(git merge-base HEAD <base_branch>)..HEAD`; in delta mode `git diff <sha>..HEAD` instead
 2. Run automated checks (Phase 2 of `/review`): debug statements, secrets, large changes, TODOs
 3. Run structural review (Phase 3 of `/review`): DRY, magic values, error handling, pattern consistency
 4. Run test coverage mapping (Phase 4 of `/review`)
@@ -72,6 +77,8 @@ Call the `/code-review` skill through the Skill tool, level first and always exp
 - Without one: `/code-review high <head_branch>`, which reviews the branch diff against its base
 
 Do not pass `--comment` or `--fix`: this phase only collects findings. Each finding has a file, a line, a summary and a failure scenario.
+
+In delta mode this phase runs the same way: `/code-review` has no commit-range target, so it reviews the whole PR, and `pre-merge-verdict.py` drops every finding that is not about the delta (Phase 8). Record every finding; do not filter them yourself.
 
 Assign each finding a **shadow severity** against these fixed criteria. **Only a HIGH finding blocks**; MEDIUM and LOW are listed in the report and can go into a follow-up issue, but do not block:
 
@@ -178,6 +185,8 @@ The verdict comes from one helper, so this skill and `/pre-merge --post` read th
 
 `pr` is `null` without a PR number; leave a section out (or empty) when its phase did not run.
 
+**Delta mode** adds `"delta": {"base": "<sha>", "head": "<headRefOid>"}` (full commit shas, lowercase hex). The helper then drops every finding of either review that is not about `git diff <base>..<head>`, before it computes the verdict: a `/code-review` finding by its `file` and `line`, a `/review` finding by a `location` of the form `file:line` or `file`. It keeps a finding on a line added or changed there, one without a line whose file is in that diff, and one without a file (`location` `-` or empty) (#515). Run it in the checked-out repository, where git can see both commits. Its output then has `delta.dropped` (how many findings it dropped) and `delta.line` for the report. `pre-merge-post.py` applies the same filter to the same gates file. Without `delta` nothing is dropped.
+
 **Out-of-scope findings.** A finding of either review that is clearly outside the PR's scope (its code is untouched by the diff and the gap already exists on the base branch, or fixing it goes beyond the issue's acceptance criteria; the full rule is "Out-of-scope findings" in `~/.claude/skills/queue-run/references/review-and-fix.md`) gets `"followup": "<key>"`: its thread id, or a short slug such as `bin/x.sh:redirect-gap`. It never blocks, whatever its severity; the helper reports it under `followup_findings`. With `--post`, read the PR body's Follow-ups first (`~/.claude/bin/pr-followup.py list --repo <repo> --pr <PR>`): a finding listed there is a follow-up under its listed key. When the scope is unclear, leave the finding as it is.
 
 **Open review threads (only with `--post`).** An earlier review may have left open threads on the PR; a finding one of them already raises must not open a second thread. List them first:
@@ -205,6 +214,27 @@ The mapping it applies, top to bottom:
 | Otherwise | `APPROVE` |
 
 `HUMAN` takes precedence over `BLOCKING`; the `BLOCKING` reasons stay listed. MEDIUM/LOW findings of both reviews never block: they are in `listed_findings` under every verdict, so a review with only MEDIUM/LOW findings reaches `APPROVE` and still shows them.
+
+### Phase 8a: Status of the reviewed review (`--since` only)
+
+List every review-app thread of the PR, resolved or not:
+
+```bash
+~/.claude/bin/cmd-save.sh /tmp/<project>-pre-merge-app-threads-<key>.json ~/.claude/bin/pr-review-threads.py list --repo <repo> --pr <PR> --all
+```
+
+Each entry has `status`, read from the thread state and the queue runner's last outcome reply on it:
+
+| `status` | Meaning |
+|---|---|
+| `fixed` | Resolved after `fixed in <sha>`; the sha is in `fixed_sha` |
+| `rejected` | Resolved after `rejected: <reason>` |
+| `won't fix` | Resolved after `won't fix: <reason>` (`reply ... wontfix <reason>`) |
+| `follow-up` | Resolved after `followup: ... tracked in <issue>` |
+| `still open` | Not resolved |
+| `resolved` | Resolved without a queue-runner outcome (by hand) |
+
+A thread a human took part in is not a review-app thread and is not listed. A finding of the earlier review that was only in its body has no thread and is not tracked. When the list fails, say so in the report instead of the table.
 
 ## Phase 9: Gate Report
 
@@ -247,6 +277,12 @@ Then the detail sections, each only when it has content:
 - **Tests**: failure details.
 - **Acceptance**: the AC table with a `VERIFIED` / `NOT MET` / `UNVERIFIABLE` status per criterion.
 - **Approved escalations** (`approved_escalations`): hits that did not escalate because every linked issue carries the `approved:<key>` label.
+- **Delta** (`--since` only): `delta.line` of the helper under the verdict, then the reviewed review's threads from Phase 8a, one row each:
+
+  | Thread | Location | Status |
+  |--------|----------|--------|
+  | PRRT_... | bin/x.sh:7 | fixed abc1234 |
+  | PRRT_... | a.py:12 | still open |
 
 **This is a reporting gate. Do NOT auto-fix issues or suggest automatic remediation. Present the facts and let the user decide.**
 
@@ -261,15 +297,19 @@ Submits one PR review as the repo owner's review GitHub App (`gh-app-token.sh`, 
 Then:
 
 ```bash
-~/.claude/bin/pre-merge-post.py --gates /tmp/<project>-pre-merge-gates-<key>.json --body /tmp/<project>-pre-merge-report-<key>.md [--human /tmp/<project>-pre-merge-human-<key>.json]
+~/.claude/bin/pre-merge-post.py --gates /tmp/<project>-pre-merge-gates-<key>.json --body /tmp/<project>-pre-merge-report-<key>.md [--human /tmp/<project>-pre-merge-human-<key>.json] [--medium-low-in-body]
 ```
+
+Run it in the checked-out repository: with `delta` in the gates file it narrows the findings with the same filter as Phase 8, so the posted review has the same verdict and findings as the report, and its result carries the same `delta`.
+
+**`--medium-low-in-body`**: a MEDIUM/LOW finding (a `/code-review` shadow severity MEDIUM or LOW, a `/review` MEDIUM, LOW or INFO) gets no inline comment, no thread reply and no reopen of a rejected thread, so it starts no review round. The body lists it with a permalink `https://github.com/<repo>/blob/<head sha>/<path>#L<line>` (head sha: `delta.head`, else the PR head), and its thread id when it names one: under "Out of scope: follow-up issues" when it has `followup`, otherwise under "Optional (not blocking, no thread)". The result counts them in `optional`. A HIGH/CRITICAL finding is posted as without the option: inline, a thread reply or a reopen, blocking.
 
 It recomputes the verdict with the Phase 8 rules and posts the matching event: `APPROVE` → `APPROVE`, `BLOCKING` → `REQUEST_CHANGES`, `HUMAN` → `COMMENT` with the decisions on top of the body. Findings on a diff line become inline comments of that review; the rest are listed in its body. A finding with a `thread` that is still open gets no new inline comment: after the review it is a reply on that thread (starting with the `<!-- queue-runner -->` marker, so the queue runner's rework never reads it as new review input), and the body lists it under "Findings on an open review thread" with the thread id. On `HUMAN` it adds `needs-human` to the PR and to every linked issue (`escalation.linked_issues`) right after the review, before the thread replies, so a failed reply cannot leave the review unlabeled; a failed reply does not stop the others. A `followup` finding is neither an inline comment nor a thread reply; the body lists it under "Out of scope: follow-up issues". After the post, file each one under the app: write its description with the Write tool, then `~/.claude/bin/pr-followup.py file --repo <repo> --pr <PR> --key <key> --title "<title>" --body-file <file> [--thread <id>] --app` (idempotent; it adds the issue to the PR body's Follow-ups and answers the thread). The app has `Contents: Read-only`, so its `APPROVE` does not count toward a required-approvals rule.
 
 | Exit | `status` | Meaning |
 |---|---|---|
 | 0 | `posted` | Review on the PR (and labels set on `HUMAN`) |
-| 3 | `post_failed` | No token or an API error; `stage` (`files`, `threads`, `review`, `thread`, `label`), `error`, `review_posted`; with the review posted also `review_url` and `thread_replies` (the replies that went out) |
-| 2 | (no JSON) | Invalid input, nothing sent: fix it and run again |
+| 3 | `post_failed` | No token or an API error; `stage` (`files`, `head`, `threads`, `review`, `thread`, `label`), `error`, `review_posted`; with the review posted also `review_url` and `thread_replies` (the replies that went out) |
+| 2 | (no JSON) | Invalid input (also a `delta` git cannot compute), nothing sent: fix it and run again |
 
 A post failure is not a verdict: report the verdict from Phase 8 plus `review not posted (<error>)`, and never retry as the user's own account.
