@@ -453,6 +453,7 @@ claude-code-toolkit/
 │   ├── lib/release_guard.py       ← refuses release routes for hook-block-destructive.sh
 │   ├── escalation-check.sh        ← flag a branch diff that hits an escalation category
 │   ├── hook-escalation-check.sh   ← PreToolUse hook: deny an autonomous PR with unapproved hits
+│   ├── lib/pr_args.py             ← reads the PR call (tree, base, body file) for the hook above
 │   ├── hook-post-edit-lint.sh     ← PostToolUse hook: ruff lint after Write/Edit
 │   ├── hook-post-prune-branch-config.sh ← PostToolUse hook: drop config of deleted branches
 │   ├── doc-budget-check.sh        ← per-file byte budget for docs (used by /retro)
@@ -562,7 +563,7 @@ The global settings include five `PreToolUse` hooks that run **in all permission
 
 4. **`hook-block-toolkit-live-checkout.sh`**: Blocks `git checkout`/`git switch` that would take the live toolkit checkout off its base branch: new branches (`-b`/`-B`/`--orphan`, `-c`/`-C`), existing branches, detached commits and `switch -`. It also blocks `gh pr checkout` (with or without `--detach`, and the `gh co` alias), so a review cannot check a PR out there, and every `git bisect` step except `log`/`view`/`terms` and a `reset` back to the base branch. The target is the hook input's `cwd`, followed through an earlier `cd` in the chain, an `env -C` prefix and git's own `-C`; stuck and clustered short flags (`-bx`, `-qb x`) count too. Switching back to the base branch, path checkouts, linked worktrees and other repositories pass; with `~/.claude/bin` not a symlink the hook does nothing. The rule it enforces and why: [CLAUDE.md](CLAUDE.md).
 
-5. **`hook-escalation-check.sh`**: When a PR is opened with `git-push-pr-merge.sh` or `gh pr create` (at command position only), reads the `Closes|Fixes|Resolves #N` issues from the PR body and fetches their labels. For an autonomous run (an issue labeled `agent-wip`) it runs `escalation-check.sh` and denies when a hit's category lacks the `approved:<key>` label, with the hint to post the question as an issue comment, add `needs-human` and stop. Interactive sessions get the hits on stderr and are never blocked. A missing body file or a failed label fetch denies. Details: [escalation list](docs/escalation-list.md).
+5. **`hook-escalation-check.sh`**: When a PR is opened with `git-push-pr-merge.sh` or `gh pr create` (read the way the shell runs it, through `bin/lib/pr_args.py`; a call it cannot read is denied), reads the `Closes|Fixes|Resolves #N` issues from the PR body and fetches their labels. For an autonomous run (an issue labeled `agent-wip`) it runs `escalation-check.sh` and denies when a hit's category lacks the `approved:<key>` label, with the hint to post the question as an issue comment, add `needs-human` and stop. Interactive sessions get the hits on stderr and are never blocked. A missing body file or a failed label fetch denies. Details: [escalation list](docs/escalation-list.md).
 
 To use bypass-permissions mode with these safety nets:
 
