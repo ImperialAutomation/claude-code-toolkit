@@ -264,6 +264,92 @@ reset_stub
 run "gh pr create --base main --title t --body 'just a change'" "$R"
 check "inline --body without a closing keyword: allowed" "0" "$RC"
 
+echo "== 9. shell-aware argument parsing (#452) =="
+# Run from $T, which is no repository: only the worktree the hook reads from
+# the command can make a clean diff pass.
+branch rules-parse rules/testing.md
+# The bare wrapper, without --title: each case adds its own.
+# shellcheck disable=SC2088
+WRAP_CMD="~/.claude/bin/git-push-pr-merge.sh"
+WRAP_BARE="$WRAP_CMD --repo $R --base main"
+
+# Gap 1: a separator inside a quoted value is part of the value.
+for title in '"fix & cleanup"' "'fix ; cleanup'" '"fix | cleanup"' '"fix && cleanup"'; do
+    reset_stub
+    labels 7 agent-wip
+    run "$WRAP_BARE --title $title --body-file $BODY"
+    check "quoted separator in --title $title: denied" "2" "$RC"
+    check "quoted separator in --title $title: deny names the category" "yes" "$(contains "$OUT" "without approval: global")"
+done
+
+# Gap 2: a separator glued to a value ends the value.
+reset_stub
+labels 7 agent-wip
+run "$WRAP_BARE --title t --body-file $BODY;echo done"
+check "glued ';' after --body-file: denied by category" "yes" "$(contains "$OUT" "without approval: global")"
+check "glued ';' after --body-file: body file read" "no" "$(contains "$OUT" "does not exist")"
+reset_stub
+labels 7 agent-wip
+run "$WRAP_CMD --base main --title t --body-file $BODY --repo $R&&echo x"
+check "glued '&&' after --repo: denied by category" "yes" "$(contains "$OUT" "without approval: global")"
+check "glued '&&' after --repo: gh ran in the worktree" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
+
+# A redirect is no separator: the arguments after it still count.
+reset_stub
+labels 7 agent-wip
+run "$WRAP_CMD 2>&1 --repo $R --base main --title t --body-file $BODY"
+check "2>&1 before the arguments: denied by category" "yes" "$(contains "$OUT" "without approval: global")"
+
+# Gap 3: a cd (or env -C) before the PR call moves the cwd.
+cp "$BODY" "$R/pr.md"
+for prefix in "cd $R &&" "env -C $R"; do
+    reset_stub
+    labels 7 agent-wip
+    run "$prefix $WRAP_CMD --base main --title t --body-file pr.md"
+    check "'${prefix%% *}' before the wrapper: denied by category" "yes" "$(contains "$OUT" "without approval: global")"
+    check "'${prefix%% *}' before the wrapper: gh ran in the moved cwd" "yes" "$(contains "$(cat "$STUB/calls")" "$R|")"
+done
+reset_stub
+labels 7 agent-wip
+run "cd $R && gh pr create --base main --title t --body-file pr.md"
+check "cd before gh pr create: denied by category" "yes" "$(contains "$OUT" "without approval: global")"
+rm -f "$R/pr.md"
+
+# A heredoc body with quotes in it still parses; its text is the body.
+reset_stub
+labels 7 agent-wip
+run "gh pr create --base main --title t --body \"\$(cat <<'EOF'
+It's a \"fix\".
+
+Closes #7
+EOF
+)\"" "$R"
+check "heredoc body with quotes: denied by category" "yes" "$(contains "$OUT" "without approval: global")"
+
+# Fail closed: a command that does not parse, or a cd that cannot be followed.
+reset_stub
+labels 7 agent-wip
+run "$WRAP_BARE --title \"unbalanced --body-file $BODY"
+check "unbalanced quote: denied" "2" "$RC"
+check "unbalanced quote: reason given" "yes" "$(contains "$OUT" "cannot read")"
+# The literal $HOME is the input under test: the hook does not expand it.
+# shellcheck disable=SC2016
+for cd in "cd -" "cd $T/nowhere" 'cd $HOME'; do
+    reset_stub
+    labels 7 agent-wip
+    run "$cd && $WRAP_BARE --title t --body-file $BODY"
+    check "'$cd' before the wrapper: denied" "2" "$RC"
+    check "'$cd' before the wrapper: reason given" "yes" "$(contains "$OUT" "cannot read")"
+done
+
+# The name inside a quoted string is no PR call.
+reset_stub
+labels 7 agent-wip
+run "echo \"x; gh pr create --body-file $T/missing.md\""
+check "PR call inside quotes: allowed" "0" "$RC"
+check "PR call inside quotes: hook silent" "" "$OUT"
+check "PR call inside quotes: no gh call" "0" "$(gh_calls)"
+
 echo
 echo "Results: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

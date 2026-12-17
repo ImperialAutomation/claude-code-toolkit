@@ -42,7 +42,7 @@ judgment.
 
 | Category | Key | Check |
 |---|---|---|
-| 1. Widening permissions | `permissions` | Any change to a file that can approve or that enforces the check: `bin/hook-auto-approve-bash.py` and its `.sh` wrapper, `claude-md/settings-global.jsonc`, `claude-md/settings-template.jsonc`, `.claude/settings*.json`, `bin/escalation-check.sh`, `bin/hook-escalation-check.sh`. Deny-only hooks and test files do not count. A diff cannot tell widening from narrowing, so this over-escalates on purpose |
+| 1. Widening permissions | `permissions` | Any change to a file that can approve or that enforces the check: `bin/hook-auto-approve-bash.py` and its `.sh` wrapper, `claude-md/settings-global.jsonc`, `claude-md/settings-template.jsonc`, `.claude/settings*.json`, `bin/escalation-check.sh`, `bin/hook-escalation-check.sh`, `bin/lib/pr_args.py`. Deny-only hooks and test files do not count. A diff cannot tell widening from narrowing, so this over-escalates on purpose |
 | 2. Public-repo leakage | `leakage` | Added lines matched against the denylist (below). A missing or unreadable denylist, or an invalid pattern, is a hit |
 | 3. Breaking an interface | `interface` | A file under `bin/` or `skills/` deleted or renamed, or a changed `argument-hint:` in a modified `SKILL.md`. `bin/tests/` and `bin/test-*` excluded |
 | 4. Global behavior | `global` | Any change under `rules/` or `claude-md/` |
@@ -50,7 +50,9 @@ judgment.
 
 `bin/hook-escalation-check.sh` (PreToolUse, matcher `Bash`, registered in
 `claude-md/settings-global.jsonc`) runs the check when a PR is opened with
-`git-push-pr-merge.sh` or `gh pr create` at command position. It reads every
+`git-push-pr-merge.sh` or `gh pr create`. It reads the call the way the shell
+runs it (`bin/lib/pr_args.py`: quotes, glued separators, a `cd` or `env -C`
+before it) and denies a call it cannot read. It reads every
 `Closes|Fixes|Resolves #N` from the PR body (`--body-file`, or the command
 text for an inline body) and fetches those issues' labels:
 

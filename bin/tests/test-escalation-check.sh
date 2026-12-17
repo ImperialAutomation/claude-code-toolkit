@@ -57,9 +57,9 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 R="$T/repo"
 git init -q -b main "$R"
-mkdir -p "$R/bin/tests" "$R/skills/demo" "$R/rules" "$R/claude-md" "$R/.claude" "$R/docs"
+mkdir -p "$R/bin/tests" "$R/bin/lib" "$R/skills/demo" "$R/rules" "$R/claude-md" "$R/.claude" "$R/docs"
 for f in bin/hook-auto-approve-bash.py bin/hook-block-destructive.sh bin/escalation-check.sh \
-         bin/hook-escalation-check.sh bin/old-tool.sh bin/test-old.sh bin/tests/test-old.sh \
+         bin/hook-escalation-check.sh bin/lib/pr_args.py bin/old-tool.sh bin/test-old.sh bin/tests/test-old.sh \
          rules/testing.md claude-md/global.md claude-md/settings-global.jsonc \
          .claude/settings.local.json README.md; do
     echo "original $f" > "$R/$f"
@@ -129,6 +129,12 @@ case_branch perm-hook
 edit bin/hook-escalation-check.sh
 run
 check "hook-escalation-check.sh: permissions hit" "1" "$(hits permissions)"
+
+# The hook's command parser decides which tree and body it checks (#452).
+case_branch perm-hook-parser
+edit bin/lib/pr_args.py
+run
+check "lib/pr_args.py: permissions hit" "1" "$(hits permissions)"
 
 case_branch deny-only
 edit bin/hook-block-destructive.sh

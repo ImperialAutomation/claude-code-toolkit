@@ -18,7 +18,8 @@
 #                check: bin/hook-auto-approve-bash.{py,sh},
 #                claude-md/settings-global.jsonc, claude-md/settings-template.jsonc,
 #                .claude/settings*.json, bin/escalation-check.sh,
-#                bin/hook-escalation-check.sh. Deny-only hooks and test files do
+#                bin/hook-escalation-check.sh and its parser bin/lib/pr_args.py.
+#                Deny-only hooks and test files do
 #                not count. A diff cannot tell widening from narrowing, so this
 #                over-escalates on purpose.
 #   leakage      An added line matching ~/.claude/escalation-denylist: one
@@ -109,7 +110,7 @@ can_approve() {
         bin/hook-auto-approve-bash.py|bin/hook-auto-approve-bash.sh) return 0 ;;
         claude-md/settings-global.jsonc|claude-md/settings-template.jsonc) return 0 ;;
         .claude/settings*.json) return 0 ;;
-        bin/escalation-check.sh|bin/hook-escalation-check.sh) return 0 ;;
+        bin/escalation-check.sh|bin/hook-escalation-check.sh|bin/lib/pr_args.py) return 0 ;;
     esac
     return 1
 }

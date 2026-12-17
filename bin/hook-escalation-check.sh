@@ -2,16 +2,18 @@
 # hook-escalation-check.sh — PreToolUse hook (matcher Bash): refuse to open a
 # PR for an autonomous run whose diff hits an unapproved escalation category.
 #
-# Fires on PR creation at COMMAND POSITION only: `git-push-pr-merge.sh` (any
-# path spelling) or `gh pr create`, at the start of the command or after a
-# `;`/`&`/`|` separator, optionally behind `VAR=value` assignments. The same
-# anchor as hook-check-agent-review.sh, so `grep x bin/git-push-pr-merge.sh`
-# does not fire.
+# Fires on PR creation only: a command whose segment, read the way the shell
+# runs it (lib/pr_args.py: quotes, glued separators, `cd`, `env -C`, VAR=value
+# and rtk prefixes), is `git-push-pr-merge.sh` (any path spelling) or
+# `gh pr create`. A name inside an argument or quoted text
+# (`grep x bin/git-push-pr-merge.sh`, `echo "gh pr create"`) does not fire.
 #
 # What it reads from the command:
-#   worktree   git-push-pr-merge.sh: its --repo; gh pr create: the hook
-#              input's cwd (its --repo/-R names a GitHub repo, passed on to gh).
-#              Fallback: $PWD.
+#   cwd        the hook input's cwd (fallback: $PWD), moved by `cd <dir>`
+#              segments before the PR call and an `env -C <dir>` prefix on it.
+#   worktree   git-push-pr-merge.sh: its --repo; gh pr create: the cwd (its
+#              --repo/-R names a GitHub repo, passed on to gh). Fallback and
+#              base of a relative path: the cwd.
 #   base       --base (or gh's -B); none: escalation-check.sh detects it.
 #   body       --body-file (or gh's -F). With no body file, or `-` (stdin),
 #              the command text itself is the body: an inline --body or a
@@ -27,8 +29,9 @@
 #   Interactive (no agent-wip, or no closing keyword): hits on stderr, never
 #               blocks.
 #
-# Fails closed: a missing body file, labels gh cannot fetch, or a check that
-# cannot run in an autonomous session all deny. It denies, never asks: an ask
+# Fails closed: a PR call that cannot be read (it does not tokenize, or a `cd`
+# before it cannot be followed), a missing body file, labels gh cannot fetch,
+# or a check that cannot run in an autonomous session all deny. It denies, never asks: an ask
 # hangs an unattended session.
 #
 # Installation: settings.json, PreToolUse, matcher "Bash":
@@ -44,7 +47,9 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CHECK="$SCRIPT_DIR/escalation-check.sh"
 NAME="hook-escalation-check.sh"
 
-CMD_MATCH='(^|[;&|]\s*)([A-Za-z_][A-Za-z0-9_]*=[^ ]*\s+)*([^ ]*git-push-pr-merge\.sh|gh\s+pr\s+create)\b'
+PR_ARGS_PY="$SCRIPT_DIR/lib/pr_args.py"
+# Cheap pre-filter: only a command naming a PR call is handed to the parser.
+NAME_MATCH='git-push-pr-merge\.sh|gh\s+pr\s+create'
 CLOSING_RE='\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+#[0-9]+'
 WIP_LABEL="agent-wip"
 APPROVED_PREFIX="approved:"
@@ -57,50 +62,23 @@ deny() {
 INPUT=$(cat)
 COMMAND=$(jq -r '.tool_input.command // empty' <<< "$INPUT" 2>/dev/null) || exit 0
 [[ -n "$COMMAND" ]] || exit 0
-grep -qE -- "$CMD_MATCH" <<< "$COMMAND" || exit 0
+grep -qE -- "$NAME_MATCH" <<< "$COMMAND" || exit 0
 
 CWD=$(jq -r '.cwd // empty' <<< "$INPUT" 2>/dev/null) || CWD=""
 [[ -n "$CWD" ]] || CWD="$PWD"
 
-# The PR call and its arguments, from the matched command onward.
-PR_ARGS=$(grep -oE -- "${CMD_MATCH}.*" <<< "$COMMAND" | head -1)
-# A chained call matches from its separator on (`; git-push-pr-merge.sh ...`):
-# drop the separator, or the cut below leaves nothing of the PR command (#434).
-# A separator glued to a one-word command before it (`pwd&&git-push-pr-merge.sh`)
-# lies inside the match's first word: drop that word up to its last separator.
-FIRST_WORD="${PR_ARGS%%[[:space:]]*}"
-[[ "$FIRST_WORD" == *[\;\&\|]* ]] && PR_ARGS="${PR_ARGS#"${FIRST_WORD%[;&|]*}"}"
-PR_ARGS="${PR_ARGS#"${PR_ARGS%%[!;&|[:space:]]*}"}"
+# The PR call, read the way the shell runs it (#452).
+PARSED=$(python3 "$PR_ARGS_PY" "$CWD" <<< "$COMMAND" 2>&1)
+case $? in
+    0) ;;
+    3) exit 0 ;;  # the name is only an argument or quoted text: no PR call
+    2) deny "cannot read the PR call: $PARSED. Rewrite it as one plain command (git-push-pr-merge.sh --repo <worktree> --body-file <file>), then re-run." ;;
+    *) deny "cannot read the PR call: $PR_ARGS_PY failed (${PARSED//$'\n'/ })" ;;
+esac
+mapfile -t FIELD <<< "$PARSED"
+KIND="${FIELD[0]:-}" CWD="${FIELD[1]:-$CWD}" REPO_ARG="${FIELD[2]:-}" BASE="${FIELD[3]:-}" BODY_FILE="${FIELD[4]:-}"
 IS_WRAPPER=false
-grep -qE 'git-push-pr-merge\.sh' <<< "${PR_ARGS%%[;&|]*}" && IS_WRAPPER=true
-
-unquote() {
-    local v="$1"
-    v="${v#[\"\']}"; v="${v%[\"\']}"
-    printf '%s' "${v/#\~/$HOME}"
-}
-
-REPO_ARG="" BASE="" BODY_FILE=""
-read -ra TOK <<< "$PR_ARGS"
-for ((i = 0; i < ${#TOK[@]}; i++)); do
-    t="${TOK[i]}"
-    next="${TOK[i + 1]:-}"
-    case "$t" in
-        ';'|'&&'|'||'|'|'|'&') [[ $i -gt 0 ]] && break ;;
-        --repo|-R)        REPO_ARG="$next" ;;
-        --repo=*|-R=*)    REPO_ARG="${t#*=}" ;;
-        -R?*)             REPO_ARG="${t#-R}" ;;
-        --base|-B)        BASE="$next" ;;
-        --base=*|-B=*)    BASE="${t#*=}" ;;
-        -B?*)             BASE="${t#-B}" ;;
-        --body-file|-F)   BODY_FILE="$next" ;;
-        --body-file=*|-F=*) BODY_FILE="${t#*=}" ;;
-        -F?*)             BODY_FILE="${t#-F}" ;;
-    esac
-done
-REPO_ARG=$(unquote "$REPO_ARG")
-BASE=$(unquote "$BASE")
-BODY_FILE=$(unquote "$BODY_FILE")
+[[ "$KIND" == "wrapper" ]] && IS_WRAPPER=true
 
 GH_REPO=()
 if $IS_WRAPPER; then
