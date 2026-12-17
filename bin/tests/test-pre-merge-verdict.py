@@ -20,6 +20,7 @@ When adding a case, check it actually constrains the script: break the rule
 in pre-merge-verdict.py, confirm THIS test goes red, then revert.
 """
 
+import importlib.util
 import json
 import os
 import stat
@@ -331,8 +332,8 @@ changed = lines[:2] + ["L3 changed"] + lines[3:] + ["l11 added", "l12 added"]
 del changed[6]                                   # l7 removed: no new line there
 HEAD = commit({"bin/x.sh": "\n".join(changed) + "\n", "a b.py": "one\ntwo\n",
                "gone.py": "a\nc\n"}, "head")
-# Delta lines: bin/x.sh 3, 10, 11 (l11, l12 after the removal of l7); "a b.py" 1, 2;
-# gone.py none (a pure removal).
+# Delta lines: bin/x.sh 3, 10, 11 (l11, l12 after the removal of l7) and 6, 7 (around
+# that removal); "a b.py" 1, 2; gone.py 1, 2 (around its pure removal, @@ -2 +1,0 @@).
 DELTA = {"base": BASE, "head": HEAD}
 
 
@@ -356,8 +357,16 @@ check("delta: a HIGH on a changed line blocks -> BLOCKING",
 r, out = delta_run(correctness_findings=[finding(line=11, shadow="HIGH", summary="added line")])
 check("delta: a HIGH on an added line (shifted by a removal above) blocks",
       out.get("verdict") == "BLOCKING")
-r, out = delta_run(correctness_findings=[finding(path="gone.py", line=2, shadow="HIGH")])
-check("delta: a pure removal adds no line to the delta", out.get("verdict") == "APPROVE")
+for at in (1, 2):
+    r, out = delta_run(correctness_findings=[finding(path="gone.py", line=at, shadow="HIGH")])
+    check(f"delta (#515): a pure removal keeps a finding at line {at}, next to the deletion point",
+          out.get("verdict") == "BLOCKING")
+r, out = delta_run(correctness_findings=[finding(line=8, shadow="HIGH")])
+check("delta (#515): a removal inside a file adds only the lines around it",
+      out.get("verdict") == "APPROVE")
+r, out = delta_run(correctness_findings=[finding(line=7, shadow="HIGH")])
+check("delta (#515): the line after a removal inside a file is in the delta",
+      out.get("verdict") == "BLOCKING")
 r, out = delta_run(review_findings=[
     {"severity": "HIGH", "finding": "in a spaced path", "location": "a b.py:2"},
     {"severity": "CRITICAL", "finding": "outside", "location": "bin/x.sh:1"},
@@ -404,6 +413,27 @@ check("delta: only the kept findings are logged", len(rows) == 2 and "bin/x.sh:3
 r, out = run(base(correctness_findings=[finding(line=5, shadow="HIGH")]), cwd=REPO)
 check("no delta: nothing dropped and no 'delta' key",
       out.get("verdict") == "BLOCKING" and "delta" not in out)
+
+# The user's diff config must not move the paths (#515): with diff.noprefix a
+# file under b/ would lose its own directory, with mnemonicPrefix every path.
+spec = importlib.util.spec_from_file_location("pre_merge_verdict", SCRIPT_PATH)
+V = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(V)
+check("delta (#515): a pure deletion hunk @@ -10,2 +9,0 @@ gives lines 9 and 10",
+      V.patch_lines("@@ -10,2 +9,0 @@\n-a\n-b", deletion_points=True) == {9, 10})
+check("delta (#515): a deletion at the top of a file (+0,0) gives line 1 only",
+      V.patch_lines("@@ -1,2 +0,0 @@\n-a\n-b", deletion_points=True) == {1})
+check("without deletion_points (inline comment positions) a pure deletion gives no line",
+      V.patch_lines("@@ -10,2 +9,0 @@\n-a\n-b") == set())
+NOPREFIX_BASE = commit({"b/y.py": "one\ntwo\n"}, "b dir base")
+NOPREFIX_HEAD = commit({"b/y.py": "one\nTWO\n"}, "b dir head")
+for key, value in (("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true")):
+    git("config", key, value)
+    r, out = run(base(delta={"base": NOPREFIX_BASE, "head": NOPREFIX_HEAD},
+                      correctness_findings=[finding(path="b/y.py", line=2, shadow="HIGH")]), cwd=REPO)
+    check(f"delta (#515): with {key}=true a finding in b/y.py on a changed line is kept",
+          out.get("verdict") == "BLOCKING" and out.get("delta", {}).get("dropped") == 0)
+    git("config", "--unset", key)
 
 for name, delta in [("a ref instead of a sha", {"base": "main", "head": HEAD}),
                     ("no head", {"base": BASE}),
