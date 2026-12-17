@@ -86,6 +86,24 @@
 #           edit that fails skips that PR with a warning (its issues are not
 #           claimed in this call; the next one retries the move) and does not
 #           stop the claim.
+#           Rework cap (#503 D4, #508): one rework round per PR, the
+#           REWORK_ROUND_LIMIT of queue-decision-card.py, which also decides
+#           what counts as a round (its round comment; an escalated or failed
+#           rework posts none and keeps its retry). A hand-back of a PR that
+#           reached it (`rework_limit_reached` of its handback row) is
+#           refused before any label moves, and so is an issue-side
+#           `agent-rework` whose only open closing PR reached it
+#           (`queue-decision-card.py rework-limit`); the claim goes on with
+#           the next candidate. The refusal, in this order: one
+#           `<!-- queue-runner -->` comment on the PR, "rework limit reached
+#           (`REWORK_ROUND_LIMIT` round): merge, close or take over by hand"
+#           (it also moves the reply cutoff past the human's reply);
+#           `agent-rework` off the PR and its open issues; the PR in
+#           `needs-decision`; one line on stderr. `needs-human` stays. The
+#           human then merges, closes or takes the PR over by hand; a second
+#           claim --rework leaves it alone. A failed gh step warns and skips
+#           the PR (its issues are not claimed in this call); the next claim
+#           retries the refusal, which may post a second comment.
 #           The open PR closing the claimed issue is put in the state
 #           `working` when it is the only one, whatever its labels: that is
 #           the PR the rework round works on. With none or several, the round
@@ -433,6 +451,88 @@ triage() {
         || gh_fail "add '$TRIAGE_LABEL' to #$1"
 }
 
+# repo_name: sets repo_full_name (owner/name, for queue-decision-card.py), once.
+repo_full_name=""
+repo_name() {
+    [[ -n "$repo_full_name" ]] && return 0
+    repo_full_name=$(gh repo view --json nameWithOwner --jq .nameWithOwner) \
+        || gh_fail "read the repository name"
+}
+
+# own_closing_issues <pr>: the numbers of the issues <pr> closes in its own
+# repository, one per line. Returns 1 when gh fails or its answer is unreadable.
+own_closing_issues() {
+    local viewed
+    viewed=$(gh pr view "$1" --json url,closingIssuesReferences) || return 1
+    jq -r '(.url | sub("/pull/[0-9]+$"; "/issues/")) as $base
+           | (.closingIssuesReferences // [])[]
+           | select(.url == "\($base)\(.number)") | .number' <<< "$viewed"
+}
+
+# refuse_rework <pr>: the PR had its rework rounds (the REWORK_ROUND_LIMIT of
+# queue-decision-card.py, #503 D4), so no further round runs on it (#508). In
+# this order: one marker comment on the PR saying why and what the human does
+# now (the marker also moves the hand-back reply cutoff past the human's
+# reply), `agent-rework` off the PR and off every open issue it closes, the
+# PR in `needs-decision`, one line on stderr. `needs-human` is left alone.
+# A failed gh step warns and returns 1 without the later steps; the next
+# claim --rework finds the PR again and retries, which may post a second
+# comment.
+refuse_rework() {
+    local pr="$1" body issues i labels failed=""
+    issues=$(own_closing_issues "$pr") || failed="read the issues PR #$pr closes"
+    if [[ -z "$failed" ]]; then
+        body=$(mktemp)
+        printf '%s\nQueue runner: rework limit reached (`REWORK_ROUND_LIMIT` round, `queue-decision-card.py`): merge, close or take over by hand.\n\nThis PR already had its rework round, so this hand-back starts none. `%s` is removed from the PR and its issues; the PR is `%s`.\n' \
+            "$COMMENT_MARKER" "$REWORK_LABEL" "$STATE_LABEL_PREFIX$STATE_DECISION" > "$body"
+        gh pr comment "$pr" --body-file "$body" >/dev/null || failed="comment on PR #$pr"
+        rm -f "$body"
+    fi
+    if [[ -z "$failed" ]]; then
+        gh pr edit "$pr" --remove-label "$REWORK_LABEL" >/dev/null \
+            || failed="drop '$REWORK_LABEL' from PR #$pr"
+    fi
+    for i in $issues; do
+        [[ -z "$failed" ]] || break
+        labels=$(labels_of "$i") || { failed="read the labels of #$i"; break; }
+        grep -qxF "state:OPEN" <<< "$labels" && grep -qxF -- "$REWORK_LABEL" <<< "$labels" || continue
+        gh issue edit "$i" --remove-label "$REWORK_LABEL" >/dev/null \
+            || failed="drop '$REWORK_LABEL' from #$i"
+    done
+    # In a subshell: its gh_fail must not end the claim.
+    if [[ -z "$failed" ]] && ! ( set_pr_state "$pr" "$STATE_DECISION" ); then
+        failed="put PR #$pr in the state '$STATE_DECISION'"
+    fi
+    if [[ -n "$failed" ]]; then
+        echo "warning: skipped refusing the rework of PR #$pr (rework limit reached): gh could not $failed; the next claim --rework retries it" >&2
+        return 1
+    fi
+    echo "refused a rework of PR #$pr: rework limit reached (REWORK_ROUND_LIMIT round); it is '$STATE_LABEL_PREFIX$STATE_DECISION': merge, close or take over by hand" >&2
+}
+
+# capped_rework <N>: for claim --rework, succeeds when issue <N> must not be
+# claimed because the only open PR closing it had its rework rounds
+# (queue-decision-card.py rework-limit); that PR is refused here. A check
+# that fails warns and succeeds too (the next claim retries). With no or
+# several closing PRs it fails: the round's R1 escalates, as before.
+capped_rework() {
+    local prs pr limit
+    if ! prs=$(closing_prs "$1"); then
+        echo "warning: skipped #$1: could not list the PR closing it for the rework limit; the next claim --rework retries it" >&2
+        return 0
+    fi
+    [[ -n "$prs" ]] || return 1
+    pr=$(pr_number "$prs")
+    repo_name
+    if ! limit=$("$CARD_SCRIPT" rework-limit --repo "$repo_full_name" --pr "$pr"); then
+        echo "warning: skipped #$1: could not read the rework limit of PR #$pr: $limit; the next claim --rework retries it" >&2
+        return 0
+    fi
+    [[ "$limit" == true ]] || return 1
+    refuse_rework "$pr"
+    return 0
+}
+
 # promote_handbacks: move each PR the human handed back (#377) onto its
 # closing issues, so the claim below takes them like an issue-side
 # `agent-rework`. Issues first (drop needs-human, add agent-rework), then the
@@ -441,19 +541,30 @@ triage() {
 # reply while needs-human is still on the PR) and finishes the move.
 # A failed edit skips only that PR: it is reported, its issues land in
 # handback_skip so this claim does not take a half-moved rework, and the
-# other PRs and the claim go on.
+# other PRs and the claim go on. A PR that had its rework rounds
+# (`rework_limit_reached`) is refused before any label moves (#508).
 handback_skip=()
 promote_handbacks() {
-    local name rows parsed pr trigger issues url problem i failed
-    name=$(gh repo view --json nameWithOwner --jq .nameWithOwner) \
-        || gh_fail "read the repository name"
-    rows=$("$CARD_SCRIPT" handback --repo "$name") \
+    local rows parsed pr trigger limit issues url problem i failed
+    repo_name
+    rows=$("$CARD_SCRIPT" handback --repo "$repo_full_name") \
         || gh_fail "list the PRs handed back for a rework: $rows"
-    parsed=$(jq -r '.[] | [.pr, .trigger, (.issues | map(tostring) | join(" ")),
+    # The limit comes before the fields that may be empty: read collapses
+    # adjacent tabs.
+    parsed=$(jq -r '.[] | [.pr, .trigger, (.rework_limit_reached | tostring),
+                           (.issues | map(tostring) | join(" ")),
                            (.reply_url // ""), (.answer_problem // "")] | @tsv' <<< "$rows") \
         || gh_fail "read the PRs handed back for a rework (not a JSON list): $rows"
-    while IFS=$'\t' read -r pr trigger issues url problem; do
+    while IFS=$'\t' read -r pr trigger limit issues url problem; do
         [[ -n "$pr" ]] || continue
+        if [[ "$limit" == true ]]; then
+            # Refused or not, none of its issues is claimed in this call.
+            refuse_rework "$pr"
+            # Word splitting is the point: one array element per issue.
+            # shellcheck disable=SC2206
+            handback_skip+=($issues)
+            continue
+        fi
         failed=""
         for i in $issues; do
             gh issue edit "$i" --remove-label "$HUMAN_LABEL" --add-label "$REWORK_LABEL" >/dev/null \
@@ -594,15 +705,11 @@ working_prs_to_decision() {
 # to come, #470 1A); else a note, or another such issue with needs-human,
 # gives `needs-decision`; else `ready`.
 release_pr_state() {
-    local viewed others i labels l pending decision="$3"
-    viewed=$(gh pr view "$1" --json url,closingIssuesReferences) \
+    local closes i labels l pending decision="$3"
+    closes=$(own_closing_issues "$1") \
         || gh_fail "read the issues PR #$(pr_number "$1") closes"
-    others=$(jq -r --argjson n "$2" \
-            '(.url | sub("/pull/[0-9]+$"; "/issues/")) as $base
-             | (.closingIssuesReferences // [])[]
-             | select(.number != $n and .url == "\($base)\(.number)") | .number' <<< "$viewed") \
-        || gh_fail "read the issues PR #$(pr_number "$1") closes: $viewed"
-    for i in $others; do
+    for i in $closes; do
+        [[ "$i" == "$2" ]] && continue
         labels=$(labels_of "$i") || gh_fail "read the labels of #$i"
         grep -qxF "state:OPEN" <<< "$labels" || continue
         pending=false
@@ -662,6 +769,10 @@ do_claim() {
         before=$(labels_of "$n") || gh_fail "read the labels of #$n"
         claimable "$before" || continue
         if $needs_priority && ! prioritized "$before"; then
+            continue
+        fi
+        # An issue-side agent-rework whose PR had its rework rounds (#508).
+        if [[ "$claim_label" == "$REWORK_LABEL" ]] && capped_rework "$n"; then
             continue
         fi
 

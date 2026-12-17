@@ -14,7 +14,8 @@
 #   gh issue edit <N> [--add-label X]... [--remove-label X]...
 #   gh issue comment <N> --body-file <file>   appended to $STUB/comments/<N>
 # PRs live in $STUB/prs/<P>/ (`labels`, `closes`, `draft` when a draft) for
-# `gh pr list|view|edit|ready [--undo]`; the repository's labels in
+# `gh pr list|view|edit|ready [--undo]`, and `gh pr comment` appends to the
+# PR's comments.json (what `gh api .../comments` returns); the repository's labels in
 # $STUB/repo-labels for `gh label list|create`.
 # Races are simulated with hooks: $STUB/after-list runs after a list call,
 # $STUB/after-claim-<N> after agent-wip is added to <N>. $STUB/fail-<cmd>
@@ -154,6 +155,18 @@ case "$1" in
                 [[ "$(cat "$P/$p/state" 2>/dev/null || echo OPEN)" == "OPEN" ]] \
                     || { echo "Pull request #$p is closed. Only draft pull requests can be marked as \"ready for review\"" >&2; exit 1; }
                 if [[ "${1:-}" == "--undo" ]]; then touch "$P/$p/draft"; else rm -f "$P/$p/draft"; fi ;;
+            comment)
+                # Added to the PR's comments.json, created now, as GitHub does.
+                p="${1##*/}"; shift
+                [[ -d "$P/$p" ]] || { echo "no PR $p" >&2; exit 1; }
+                [[ "$1" == "--body-file" && -f "$2" ]] || { echo "pr comment needs --body-file" >&2; exit 1; }
+                f="$P/$p/comments.json"
+                [[ -f "$f" ]] || echo '[]' > "$f"
+                jq --rawfile b "$2" --arg c "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson p "$p" \
+                    '. + [{id: ((map(.id) | max // 0) + 1), created_at: $c, updated_at: $c,
+                           html_url: "https://github.com/o/r/pull/\($p)#issuecomment-\((map(.id) | max // 0) + 1)",
+                           user: {login: "jan", type: "User"}, body: $b}]' "$f" > "$f.new" \
+                    && mv "$f.new" "$f" ;;
             *) echo "unexpected gh pr call: $cmd $*" >&2; exit 1 ;;
         esac
         exit 0 ;;
@@ -1372,6 +1385,137 @@ run claim --rework
 check "rework claim, PR state fails: exit 1" "1" "$RC"
 check "rework claim, PR state fails: nothing printed" "" "$OUT"
 check "rework claim, PR state fails: claim dropped again" "no" "$(has 17 agent-wip)"
+
+echo "== 11m. rework cap: one rework round per PR (#508) =="
+# The round comment of rework.md R4 step 3; queue-decision-card.py counts it.
+ROUND=$'<!-- queue-runner -->\n## Queue runner: rework round\n\nAddressed: https://github.com/o/r/pull/42#pullrequestreview-9'
+LIMIT_TEXT="rework limit reached"
+# limit_comments <P>: the PR's refusal comments, each starting with the marker.
+limit_comments() {
+    jq --arg t "$LIMIT_TEXT" '[.[] | select((.body | startswith("<!-- queue-runner -->\n")) and (.body | contains($t)))] | length' \
+        "$STUB/prs/$1/comments.json"
+}
+# mutations: the gh calls since the calls log was cleared that change anything.
+mutations() { grep -cE '\|(pr (edit|comment|ready)|issue (edit|comment)) ' "$STUB/calls" 2>/dev/null; }
+
+reset_stub
+issue 17 2026-01-01 agent-pr needs-human agent-rework
+pr 42 17 agent-authored agent-rework needs-human queue:needs-decision
+pr_comment 42 100 2026-01-01T10:00:00Z 2026-01-03T11:00:00Z User "$CARD"
+pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
+run claim --rework
+check "cap, PR label: exit 0, nothing claimed" "0 " "$RC $OUT"
+check "cap, PR label: one refusal comment with the marker" "1" "$(limit_comments 42)"
+check "cap, PR label: the comment says what the human does" "yes" \
+    "$(contains "$(jq -r '.[-1].body' "$STUB/prs/42/comments.json")" "merge, close or take over by hand")"
+check "cap, PR label: agent-rework off the PR, needs-human kept, needs-decision, no draft" \
+    "agent-authored needs-human queue:needs-decision no" "$(pr_labels 42) $(pr_draft 42)"
+check "cap, PR label: agent-rework off the issue, needs-human kept, not claimed" \
+    "agent-pr needs-human" "$(labels_of 17)"
+check "cap, PR label: stderr names the PR and the reason" "yes yes" \
+    "$(contains "$ERR" "PR #42") $(contains "$ERR" "$LIMIT_TEXT")"
+rm -f "$STUB/calls"
+run claim --rework
+check "cap, PR label, second claim: nothing claimed" "0 " "$RC $OUT"
+check "cap, PR label, second claim: no comment, no label change" "0 1" "$(mutations) $(limit_comments 42)"
+check "cap, PR label, second claim: labels as after the refusal" \
+    "agent-authored needs-human queue:needs-decision|agent-pr needs-human" "$(pr_labels 42)|$(labels_of 17)"
+
+# waiting on the human after the round: card edited after the round comment,
+# then the human's reply.
+reset_stub
+issue 17 2026-01-01 agent-pr needs-human
+pr 42 17 needs-human queue:needs-decision
+pr_comment 42 100 2026-01-01T10:00:00Z 2026-01-03T11:00:00Z User "$CARD"
+pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
+pr_comment 42 102 2026-01-04T10:00:00Z 2026-01-04T10:00:00Z User "1A 2C"
+run claim --rework
+check "cap, reply: exit 0, nothing claimed" "0 " "$RC $OUT"
+check "cap, reply: one refusal comment" "1" "$(limit_comments 42)"
+check "cap, reply: PR keeps needs-human, needs-decision" "needs-human queue:needs-decision" "$(pr_labels 42)"
+check "cap, reply: issue untouched" "agent-pr needs-human" "$(labels_of 17)"
+check "cap, reply: stderr names the PR and the reason" "yes yes" \
+    "$(contains "$ERR" "PR #42") $(contains "$ERR" "$LIMIT_TEXT")"
+check "cap, reply: no hand-back reported" "no" "$(contains "$ERR" "handed back on PR #42 by the reply")"
+rm -f "$STUB/calls"
+run claim --rework
+check "cap, reply, second claim: the reply never triggers again" "0 " "$RC $OUT"
+check "cap, reply, second claim: no comment, no label change" "0 1" "$(mutations) $(limit_comments 42)"
+
+# agent-rework set by hand on the issue; a lower candidate has no PR.
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework priority:high
+issue 19 2026-01-03 agent-pr agent-rework priority:low
+pr 42 17 agent-authored queue:ready
+pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
+run claim --rework
+check "cap, issue side: the lower candidate is claimed" "0 19" "$RC $OUT"
+check "cap, issue side: the capped issue is not claimed, agent-rework off, no needs-human" \
+    "agent-pr priority:high" "$(labels_of 17)"
+check "cap, issue side: PR needs-decision, no needs-human" "agent-authored queue:needs-decision" "$(pr_labels 42)"
+check "cap, issue side: one refusal comment" "1" "$(limit_comments 42)"
+check "cap, issue side: stderr names the PR" "yes" "$(contains "$ERR" "refused a rework of PR #42")"
+rm -f "$STUB/calls"
+run claim --rework
+check "cap, issue side, second claim: nothing claimed" "0 " "$RC $OUT"
+check "cap, issue side, second claim: no comment, no label change" "0 1" "$(mutations) $(limit_comments 42)"
+
+# A PR that closes two issues with agent-rework gets one comment.
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework
+issue 18 2026-01-02 agent-pr agent-rework
+pr 42 17,18
+pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
+run claim --rework
+check "cap, two issues: nothing claimed" "" "$OUT"
+check "cap, two issues: one comment" "1" "$(limit_comments 42)"
+check "cap, two issues: agent-rework off both" "agent-pr|agent-pr" "$(labels_of 17)|$(labels_of 18)"
+
+# No round comment: an escalated or failed rework posts none and keeps its retry.
+reset_stub
+issue 17 2026-01-01 agent-pr
+pr 42 17 agent-authored agent-rework
+pr_comment 42 100 2026-01-01T10:00:00Z 2026-01-02T10:00:00Z User "$CARD"
+issue_api_comment 17 900 2026-01-04T10:00:00Z 2026-01-04T10:00:00Z User $'<!-- queue-runner -->\n## Queue runner: run failed'
+run claim --rework
+check "no round comment, PR label: claimed as before" "17" "$OUT"
+check "no round comment: no refusal comment" "0" "$(limit_comments 42)"
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework
+pr 42 17
+pr_comment 42 100 2026-01-01T10:00:00Z 2026-01-02T10:00:00Z User "$CARD"
+run claim --rework
+check "no round comment, issue side: claimed as before" "17" "$OUT"
+check "no round comment, issue side: PR working" "queue:working" "$(pr_labels 42)"
+
+# A failed step warns, skips the PR and is retried by the next claim.
+reset_stub
+issue 17 2026-01-01 agent-pr agent-rework
+issue 19 2026-01-03 agent-pr agent-rework
+pr 42 17 agent-rework
+pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
+touch "$STUB/fail-pr-comment"
+run claim --rework
+check "cap, comment fails: exit 0, the claim goes on" "0 19" "$RC $OUT"
+check "cap, comment fails: stderr warns and names the PR" "yes" "$(contains "$ERR" "warning: skipped refusing the rework of PR #42")"
+check "cap, comment fails: labels untouched" "agent-rework|agent-pr agent-rework" "$(pr_labels 42)|$(labels_of 17)"
+rm -f "$STUB/fail-pr-comment"
+run claim --rework
+check "cap, comment fails, retry: refused" "1 queue:needs-decision agent-pr" \
+    "$(limit_comments 42) $(pr_labels 42) $(labels_of 17)"
+
+reset_stub
+issue 17 2026-01-01 agent-pr
+pr 42 17 agent-rework
+pr_comment 42 101 2026-01-03T10:00:00Z 2026-01-03T10:00:00Z User "$ROUND"
+touch "$STUB/fail-pr-edit-42"
+run claim --rework
+check "cap, label edit fails: exit 0, nothing claimed, warning" "0  yes" "$RC $OUT $(contains "$ERR" "warning: skipped refusing")"
+check "cap, label edit fails: the comment is posted, the label stays" "1 agent-rework" "$(limit_comments 42) $(pr_labels 42)"
+rm -f "$STUB/fail-pr-edit-42"
+run claim --rework
+check "cap, label edit fails, retry: refused, a second comment" "2 queue:needs-decision agent-pr" \
+    "$(limit_comments 42) $(pr_labels 42) $(labels_of 17)"
 
 echo "== 12. release: exit 0 and no temp file left, every outcome =="
 # The comment body is a mktemp file; its EXIT trap must still find it once

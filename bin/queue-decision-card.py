@@ -10,6 +10,7 @@ Usage:
                                  [--human <file>] [--gates <file>]
   queue-decision-card.py waiting --repo <owner/name> [--json]
   queue-decision-card.py handback --repo <owner/name>
+  queue-decision-card.py rework-limit --repo <owner/name> --pr <N>
 
 Input (--input, one JSON object; an unknown key is an error):
 
@@ -100,17 +101,28 @@ handback: the open PRs the human handed back to the loop for a rework
                   twice. The last such reply is the answer.
          Prints a JSON list, [] when none:
            [{"pr": 42, "pr_url": "...", "issues": [17], "trigger": "label|reply",
-             "reply_url": "...", "reply": "1A 2C", "answer_problem": null}]
+             "reply_url": "...", "reply": "1A 2C", "answer_problem": null,
+             "rework_limit_reached": false}]
          "reply_url" and "reply" are null for "label". "answer_problem" says
          why a reply is not in the card's answer format (the first non-empty
          line: `go`, or one known <number><letter> per question), else null;
          such a reply still hands the PR back, as a free-text answer.
+         "rework_limit_reached" is the rework-limit answer for the PR:
+         `claim --rework` refuses such a hand-back (#508).
+rework-limit: prints `true` when the PR had its rework rounds, else `false`.
+         A round counts by its round comment (rework.md R4 step 3): a PR
+         comment whose first line is `<!-- queue-runner -->` and whose second
+         is `## Queue runner: rework round`. Only a FIXED round posts one; an
+         escalated or failed rework keeps its retry. The cap is
+         REWORK_ROUND_LIMIT = 1 round per PR (#503 D4): `true` once the PR
+         has that many round comments. `queue-claim.sh claim --rework` asks
+         it for an issue-side `agent-rework`; it defines no limit of its own.
 
 A gh failure prints {"status": "failed", "stage":
 "comments|create|update|issues|prs", "error": "..."} on stdout.
 
 Exit codes:
-  0  rendered, posted, or listed
+  0  rendered, posted, listed, or the rework limit printed
   2  usage error or invalid input; nothing was sent, stderr says why
   3  a gh or GitHub error; see the JSON result
 """
@@ -146,6 +158,12 @@ REWORK_LABEL = "agent-rework"
 HANDBACK_SKIP_LABELS = {"agent-wip", "epic"}
 TRIGGER_LABEL = "label"
 TRIGGER_REPLY = "reply"
+# The round comment of a FIXED rework round (rework.md R4 step 3): the marker
+# line, then this heading. An escalated or failed round posts none (#300 D5).
+ROUND_HEADING = "## Queue runner: rework round"
+# Rework rounds per PR (#503 D4, #508): `claim --rework` refuses a hand-back
+# of a PR with this many round comments.
+REWORK_ROUND_LIMIT = 1
 BOT_USER_TYPE = "Bot"
 # One answer of a `choices` card: question number and option letter, "2C".
 ANSWER_TOKEN = re.compile(r"^(\d+)([A-Za-z])$")
@@ -463,6 +481,17 @@ def last_marked(comments):
     return max((c.get("created_at") or "" for c in comments if is_marked(c.get("body"))), default="")
 
 
+def is_round(body):
+    """A rework round comment: the marker line, then the round heading."""
+    lines = (body or "").replace("\r\n", "\n").split("\n")
+    return len(lines) > 1 and lines[0] == MARKER and lines[1].rstrip() == ROUND_HEADING
+
+
+def rework_limit_reached(comments):
+    """The PR's comments hold REWORK_ROUND_LIMIT rework round comments or more."""
+    return sum(1 for c in comments if is_round(c.get("body"))) >= REWORK_ROUND_LIMIT
+
+
 def answer_problem(text, data):
     """Why a reply is not in the card's answer format, or None when it is.
 
@@ -493,13 +522,13 @@ def answer_problem(text, data):
     return None
 
 
-def human_reply(repo, pr, issues):
+def human_reply(repo, comments, issues):
     """The last human reply to the PR's decision card, with the card's data.
 
-    A reply is a PR comment without the queue-runner marker, not by a bot,
-    created after the cutoff: the card's last edit, or the last queue-runner
-    comment on the PR or on one of the issues when that is later."""
-    comments = pr_comments(repo, pr)
+    <comments> are the PR's comments. A reply is a PR comment without the
+    queue-runner marker, not by a bot, created after the cutoff: the card's
+    last edit, or the last queue-runner comment on the PR or on one of the
+    issues when that is later."""
     cards = sorted((c for c in comments if is_card(c.get("body"))), key=lambda c: c.get("id") or 0)
     if not cards:
         return None
@@ -538,19 +567,24 @@ def handback_rows(repo):
         if not closes:
             continue
         row = {"pr": pr["number"], "pr_url": pr.get("url", ""), "issues": closes,
-               "trigger": None, "reply_url": None, "reply": None, "answer_problem": None}
+               "trigger": None, "reply_url": None, "reply": None, "answer_problem": None,
+               "rework_limit_reached": False}
         pr_labels = label_names(pr)
         waits = V.HUMAN_LABEL in pr_labels or any(V.HUMAN_LABEL in agent_issues[n] for n in closes)
+        if REWORK_LABEL not in pr_labels and not waits:
+            continue
+        comments = pr_comments(repo, pr["number"])
         if REWORK_LABEL in pr_labels:
             row["trigger"] = TRIGGER_LABEL
-        elif waits:
-            found = human_reply(repo, pr["number"], closes)
+        else:
+            found = human_reply(repo, comments, closes)
             if found:
                 reply, data = found
                 row.update(trigger=TRIGGER_REPLY, reply_url=reply.get("html_url", ""),
                            reply=reply.get("body") or "",
                            answer_problem=answer_problem(reply.get("body"), data))
         if row["trigger"]:
+            row["rework_limit_reached"] = rework_limit_reached(comments)
             rows.append(row)
     return rows
 
@@ -593,9 +627,15 @@ def main(argv=None):
     p_wait.add_argument("--json", action="store_true")
     p_back = sub.add_parser("handback", help="the PRs the human handed back for a rework (JSON)")
     p_back.add_argument("--repo", required=True, type=repo_arg)
+    p_limit = sub.add_parser("rework-limit", help="true when the PR had its rework rounds")
+    p_limit.add_argument("--repo", required=True, type=repo_arg)
+    p_limit.add_argument("--pr", required=True, type=pr_arg)
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "rework-limit":
+            print(json.dumps(rework_limit_reached(pr_comments(args.repo, args.pr))))
+            return EXIT_OK
         if args.command == "handback":
             print(json.dumps(handback_rows(args.repo), indent=2))
             return EXIT_OK
