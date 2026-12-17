@@ -96,9 +96,9 @@
 #           (`queue-decision-card.py rework-limit`); the claim goes on with
 #           the next candidate. The refusal, in this order (#515): the PR in
 #           `needs-decision`; one `<!-- queue-runner -->` comment on the PR,
-#           "rework limit reached (`REWORK_ROUND_LIMIT` round): merge, close
-#           or take over by hand" (it also moves the reply cutoff past the
-#           human's reply); `agent-rework` off the PR, then off its open
+#           "rework limit reached (`REWORK_ROUND_LIMIT` round):
+#           merge, close or take over by hand" (it also moves the reply
+#           cutoff past the human's reply); `agent-rework` off the PR, then off its open
 #           issues, which get `needs-human` instead, so
 #           `queue-decision-card.py waiting` lists the PR; one line on
 #           stderr. `needs-human` already on the PR or an issue stays. The
