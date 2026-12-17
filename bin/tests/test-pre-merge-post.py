@@ -15,8 +15,11 @@ PRE_MERGE_FINDINGS_LOG points at a temp file, which posting must not write.
 Covers the verdict-to-review-event mapping (APPROVE, REQUEST_CHANGES,
 COMMENT), the needs-human label on the PR and every linked issue for HUMAN,
 the question/options/recommendation in the review body, inline comments for
-findings on a diff line (the rest in the body), one review per run, and every
-post failure as a distinct result that carries no verdict.
+findings on a diff line (the rest in the body), one review per run, every
+post failure as a distinct result that carries no verdict, a delta review
+(#506) that posts the same verdict and findings as pre-merge-verdict.py on a
+temp git repo, and --medium-low-in-body (MEDIUM/LOW findings only in the
+body, with a permalink; no inline comment, thread reply or reopen).
 
 When adding a case, check it actually constrains the script: break the rule
 in pre-merge-post.py, confirm THIS test goes red, then revert.
@@ -93,6 +96,10 @@ elif re.search(r"/pulls/\d+/files", path):
     if fail == "files":
         print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
     sys.stdout.write((stub / "files.out").read_text())
+elif re.fullmatch(r"repos/[^/]+/[^/]+/pulls/\d+", path):
+    if fail == "head":
+        print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
+    print(json.dumps({"number": 42, "head": {"sha": "abcdef0123456789abcdef0123456789abcdef01"}}))
 elif path.endswith("/reviews"):
     if fail == "review":
         print("gh: Unprocessable Entity (HTTP 422)", file=sys.stderr); sys.exit(1)
@@ -194,7 +201,11 @@ def label_calls():
     return [c for c in calls() if any(a.endswith("/labels") for a in c["args"])]
 
 
-def run(payload, *extra, human=True, env_extra=None, raw_args=None):
+def head_calls():
+    return [c for c in calls() if "repos/owner/repo/pulls/42" in c["args"]]
+
+
+def run(payload, *extra, human=True, env_extra=None, raw_args=None, cwd=None):
     """Run the poster; returns (CompletedProcess, parsed stdout)."""
     reset_stub()
     gates_file = TMP / "gates.json"
@@ -207,7 +218,7 @@ def run(payload, *extra, human=True, env_extra=None, raw_args=None):
         ["--gates", str(gates_file), "--body", str(REPORT_FILE)]
         + (["--human", str(HUMAN_FILE)] if human else []) + list(extra))
     r = subprocess.run([sys.executable, str(SCRIPT_PATH), *args], env=env,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, cwd=cwd)
     try:
         out = json.loads(r.stdout)
     except ValueError:
@@ -476,6 +487,152 @@ check("a follow-up finding on an open thread gets no 'still applies' reply (pr-f
       graphql_calls("addPullRequestReviewThreadReply") == [] and graphql_calls("reviewThreads") == [])
 check("output counts the follow-ups", out.get("followups") == 2 and out.get("body_findings") == 0)
 
+# --- delta review (#506) ---------------------------------------------------------
+
+print("--- delta review ---")
+REPO = TMP / "delta-repo"
+REPO.mkdir()
+
+
+def git(*args):
+    """git in the delta repo, without the user's hooks, signing or identity."""
+    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                           "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def commit(files, message):
+    for name, text in files.items():
+        (REPO / name).parent.mkdir(parents=True, exist_ok=True)
+        (REPO / name).write_text(text)
+    git("add", "-A")
+    git("commit", "-q", "-m", message)
+    return git("rev-parse", "HEAD")
+
+
+git("init", "-q")
+x_lines = [f"x{n}" for n in range(1, 11)]
+a_lines = [f"a{n}" for n in range(1, 13)]
+BASE = commit({"bin/x.sh": "\n".join(x_lines) + "\n", "a.py": "\n".join(a_lines) + "\n"}, "base")
+x_lines[1], x_lines[2], a_lines[10] = "x2 changed", "x3 changed", "a11 changed"
+HEAD = commit({"bin/x.sh": "\n".join(x_lines) + "\n", "a.py": "\n".join(a_lines) + "\n"}, "head")
+# Delta lines: bin/x.sh 2 and 3, a.py 11; all of them on the stub's PR diff too.
+DELTA = {"base": BASE, "head": HEAD}
+
+
+def verdict_of(payload):
+    """pre-merge-verdict.py on the same gates, in the delta repo."""
+    gates_file = TMP / "verdict-gates.json"
+    gates_file.write_text(json.dumps(payload))
+    r = subprocess.run([sys.executable, str(VERDICT_PATH), "--input", str(gates_file)],
+                       cwd=REPO, capture_output=True, text=True,
+                       env=dict(os.environ, PRE_MERGE_FINDINGS_LOG=str(TMP / "verdict-log.tsv")))
+    return json.loads(r.stdout) if r.returncode == 0 else {}
+
+
+IN_DELTA = ("in delta high", "in delta medium")
+OUT_DELTA = ("outside delta high", "outside review high")
+delta_gates = gates(
+    delta=DELTA,
+    correctness_findings=[finding(line=2, shadow="HIGH", summary="in delta high"),
+                          finding(line=4, shadow="HIGH", summary="outside delta high")],
+    review_findings=[{"severity": "MEDIUM", "finding": "in delta medium", "location": "a.py:11"},
+                     {"severity": "HIGH", "finding": "outside review high", "location": "a.py:12"}])
+r, out = run(delta_gates, human=False, cwd=REPO)
+expected = verdict_of(delta_gates)
+rc = review_calls()
+review = rc[0]["input"] if len(rc) == 1 else {}
+posted_text = review.get("body", "") + "".join(c.get("body", "") for c in review.get("comments", []))
+check("delta: posted, with the same verdict as pre-merge-verdict.py",
+      r.returncode == 0 and out.get("verdict") == expected.get("verdict") == "BLOCKING")
+check("delta: the findings inside the delta are posted (inline here)",
+      all(s in posted_text for s in IN_DELTA) and out.get("inline_comments") == 2)
+check("delta: the findings outside the delta are posted nowhere",
+      not any(s in posted_text for s in OUT_DELTA))
+check("delta: the verdict helper keeps the same finding set",
+      all(any(s in f for f in expected.get("blocking_reasons", []) + expected.get("listed_findings", []))
+          for s in IN_DELTA)
+      and not any(s in f for f in expected.get("blocking_reasons", []) + expected.get("listed_findings", [])
+                  for s in OUT_DELTA))
+check("delta: the output reports the same delta as the verdict helper",
+      out.get("delta") == expected.get("delta") and out.get("delta", {}).get("dropped") == 2)
+only_outside = gates(delta=DELTA, correctness_findings=[finding(line=4, shadow="HIGH")])
+r, out = run(only_outside, human=False, cwd=REPO)
+check("delta: a HIGH outside the delta -> APPROVE in both scripts",
+      out.get("verdict") == verdict_of(only_outside).get("verdict") == "APPROVE"
+      and review_calls() and review_calls()[0]["input"]["event"] == "APPROVE")
+r, out = run(gates(delta={"base": "0" * 40, "head": HEAD}), human=False, cwd=REPO)
+check("delta git cannot compute: exit 2, nothing sent", r.returncode == 2 and calls() == [])
+r, out = run(gates(), human=False)
+check("no delta: no 'delta' and no 'optional' key in the result",
+      r.returncode == 0 and "delta" not in out and "optional" not in out)
+
+# --- --medium-low-in-body (#506, #503 D3) ------------------------------------------
+
+print("--- --medium-low-in-body ---")
+PR_HEAD = "abcdef0123456789abcdef0123456789abcdef01"
+r, out = run(gates(
+    correctness_findings=[finding(line=1, shadow="HIGH", summary="high inline"),
+                          dict(finding(line=2, shadow="MEDIUM", summary="medium on open"),
+                               thread="PRRT_open"),
+                          dict(finding(path="a.py", line=12, shadow="LOW", summary="low on rejected"),
+                               thread="PRRT_rejected"),
+                          dict(finding(line=4, shadow="MEDIUM", summary="medium followup"),
+                               followup="bin/x.sh:k1")],
+    review_findings=[{"severity": "LOW", "finding": "low review", "location": "a.py:11"},
+                     {"severity": "INFO", "finding": "info review", "location": "a.py:10"},
+                     {"severity": "HIGH", "finding": "high on thread", "location": "a.py:9",
+                      "thread": "PRRT_outdated"}]),
+    "--medium-low-in-body", human=False)
+rc = review_calls()
+review = rc[0]["input"] if len(rc) == 1 else {}
+body = review.get("body", "")
+comments = review.get("comments", [])
+reply_vars = [c["input"]["variables"] for c in graphql_calls("addPullRequestReviewThreadReply")]
+optional = body.split("### Optional (not blocking, no thread)", 1)[-1] if "### Optional" in body else ""
+check("medium-low: exit 0, the HIGH findings still make it BLOCKING",
+      r.returncode == 0 and out.get("verdict") == "BLOCKING" and review.get("event") == "REQUEST_CHANGES")
+check("medium-low: only the HIGH finding without a thread is inline",
+      [c.get("line") for c in comments] == [1] and "high inline" in comments[0].get("body", ""))
+check("medium-low: a HIGH finding on an open thread is still a reply there",
+      [v["thread"] for v in reply_vars] == ["PRRT_outdated"])
+check("medium-low: no reply on the open thread and no reopen of the rejected one",
+      graphql_calls("unresolveReviewThread") == []
+      and not any(v["thread"] in ("PRRT_open", "PRRT_rejected") for v in reply_vars))
+check("medium-low: the body lists them under Optional with a permalink at the PR head",
+      f"https://github.com/owner/repo/blob/{PR_HEAD}/bin/x.sh#L2" in optional
+      and f"https://github.com/owner/repo/blob/{PR_HEAD}/a.py#L12" in optional
+      and f"https://github.com/owner/repo/blob/{PR_HEAD}/a.py#L11" in optional
+      and f"https://github.com/owner/repo/blob/{PR_HEAD}/a.py#L10" in optional
+      and "low review" in optional and "info review" in optional)
+check("medium-low: a listed finding that names a thread keeps its thread id",
+      "medium on open" in optional and "PRRT_open" in optional and "PRRT_rejected" in optional)
+followup_part = body.split("### Out of scope: follow-up issues", 1)[-1].split("###", 1)[0]
+check("medium-low: a MEDIUM follow-up is under the follow-up heading with its permalink",
+      "medium followup" in followup_part and "bin/x.sh:k1" in followup_part
+      and f"blob/{PR_HEAD}/bin/x.sh#L4" in followup_part and "medium followup" not in optional)
+check("medium-low: the PR head is read once, and the output counts the optional findings",
+      len(head_calls()) == 1 and out.get("optional") == 4)
+
+r, out = run(gates(delta=DELTA, correctness_findings=[finding(line=3, shadow="LOW", summary="lowd")]),
+             "--medium-low-in-body", human=False, cwd=REPO)
+body = review_calls()[0]["input"]["body"] if review_calls() else ""
+check("medium-low with a delta: the permalink is at delta.head, the PR head is not read",
+      r.returncode == 0 and f"blob/{HEAD}/bin/x.sh#L3" in body and head_calls() == [])
+r, out = run(gates(correctness_findings=[finding(line=2, shadow="HIGH")]), "--medium-low-in-body",
+             human=False)
+check("medium-low with only HIGH findings: the PR head is not read, the finding is inline",
+      r.returncode == 0 and head_calls() == [] and out.get("inline_comments") == 1
+      and out.get("optional") == 0)
+r, out = run(gates(correctness_findings=[finding(line=2, shadow="MEDIUM")]), "--medium-low-in-body",
+             human=False, env_extra={"STUB_FAIL": "head"})
+check("medium-low: an unreadable PR head is exit 3, stage head, no review posted",
+      r.returncode == 3 and out.get("stage") == "head" and review_calls() == [])
+r, out = run(gates(correctness_findings=[finding(line=2, shadow="MEDIUM", summary="still inline")]),
+             human=False)
+check("without --medium-low-in-body a MEDIUM finding on the diff is still inline",
+      out.get("inline_comments") == 1 and head_calls() == [])
+
 # --- post failures: distinct, never a verdict ---------------------------------
 
 print("--- post failures ---")
@@ -528,6 +685,9 @@ r = subprocess.run([sys.executable, str(SCRIPT_PATH), "--help"], capture_output=
 check("--help exits 0", r.returncode == 0)
 check("--help documents the exit codes and the result statuses",
       "Exit codes" in r.stdout and "post_failed" in r.stdout and "needs-human" in r.stdout)
+check("--help documents --medium-low-in-body, its permalink and the delta",
+      "--medium-low-in-body" in r.stdout and "#L<line>" in r.stdout
+      and "Optional (not" in r.stdout and '"delta"' in r.stdout)
 
 tmp.cleanup()
 
