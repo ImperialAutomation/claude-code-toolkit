@@ -28,8 +28,23 @@ unknown top-level key is an error, so a typo cannot drop a gate):
                          "finding": "...", "location": "file:line"}],
     "correctness_findings": [{"file": "...", "line": 12, "summary": "...",
                               "failure_scenario": "...",
-                              "shadow_severity": "HIGH|MEDIUM|LOW"}]
+                              "shadow_severity": "HIGH|MEDIUM|LOW"}],
+    "delta": {"base": "<sha>", "head": "<sha>"}   # only for /pre-merge --since
   }
+
+  "delta" (#506) makes it a delta review: before anything else, every finding
+  of either review that is not on a line added or changed in
+  `git diff <base>..<head>` is dropped, so it neither blocks nor is listed
+  nor logged. A /code-review finding counts by its file and line, a /review
+  finding by a "location" of the form file:line; a finding without a line is
+  never on the delta, so it is dropped too. git runs in the current
+  directory, the checked-out tree under review; base and head are commit
+  shas (7 to 40 lowercase hex). A delta that git cannot compute is invalid
+  input (exit 2). pre-merge-post.py narrows its gates with the same function
+  (narrow_to_delta), so both see the same findings. The output then carries
+  "delta": {"base", "head", "dropped": N,
+            "line": "N findings outside <base>..<head> dropped (delta review)"}.
+  Without "delta" nothing is dropped and the output has no "delta" key.
 
   Either kind of finding may carry "followup": "<key>" (#379): the reviewer
   judged it clearly outside the PR's scope, and it becomes a follow-up issue
@@ -74,6 +89,7 @@ Output:
     "approved_escalations": ["..."],
     "correctness": {"total": M, "downgraded": N, "followups": K,
                     "line": "N of M correctness findings downgraded (MEDIUM/LOW: listed, not blocking)[, K routed to follow-ups (not blocking)]"},
+    "delta": {"base": "...", "head": "...", "dropped": N, "line": "..."},  # only with "delta"
     "log": {"path": "...", "rows": M, "written": true}
   }
 
@@ -86,12 +102,16 @@ and "written": false, never a lost verdict.
 
 Exit codes:
   0  verdict printed
-  2  usage error, or the input is unreadable or invalid (no verdict printed)
+  2  usage error, or the input is unreadable or invalid, or git cannot
+     compute its "delta" (no verdict printed)
 """
 
 import argparse
+import itertools
 import json
 import os
+import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,11 +150,27 @@ APPROVED_LABEL_PREFIX = "approved:"
 SCOPE_CATEGORY = "scope"
 
 TOP_LEVEL_KEYS = ("repo", "pr", "branch", "escalation", "acceptance", "runtime",
-                  "tests", "review_findings", "correctness_findings")
+                  "tests", "review_findings", "correctness_findings", "delta")
 TEST_COUNT_KEYS = ("passed", "failed", "skipped")
-FINDING_KINDS = ("review_findings", "correctness_findings")
+CORRECTNESS_KIND = "correctness_findings"
+REVIEW_KIND = "review_findings"
+FINDING_KINDS = (REVIEW_KIND, CORRECTNESS_KIND)
 # A finding outside the PR's scope, tracked in a follow-up issue (#379).
 FOLLOWUP_KEY = "followup"
+
+# Delta review (#506, /pre-merge --since): findings outside git diff base..head are dropped.
+DELTA_KEY = "delta"
+DELTA_ENDS = ("base", "head")
+SHA = re.compile(r"^[0-9a-f]{7,40}$")
+GIT_DIFF = ("git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+            "--unified=0")
+DIFF_FILE_HEADER = "diff --git "
+DIFF_NEW_PATH = "+++ "
+DIFF_NEW_PREFIX = "b/"
+DIFF_NO_FILE = "/dev/null"
+HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# A /review finding's location on a line: "path:line".
+LOCATION = re.compile(r"^(?P<path>.+?):(?P<line>\d+)$")
 
 EXIT_OK = 0
 EXIT_INVALID = 2
@@ -213,6 +249,116 @@ def validate(data):
         value = tests.get(key, 0)
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise Invalid(f"tests: '{key}' must be a non-negative integer")
+
+    if DELTA_KEY in data:
+        delta = data[DELTA_KEY]
+        if not isinstance(delta, dict) or set(delta) != set(DELTA_ENDS):
+            raise Invalid(f"'{DELTA_KEY}' must be an object with exactly "
+                          f"{' and '.join(repr(e) for e in DELTA_ENDS)}")
+        for end in DELTA_ENDS:
+            if not isinstance(delta[end], str) or not SHA.match(delta[end]):
+                raise Invalid(f"{DELTA_KEY}: '{end}' must be a commit sha "
+                              f"(7 to 40 lowercase hex), got {delta[end]!r}")
+
+
+# --- delta review (#506) ------------------------------------------------------
+
+def positive_line(value):
+    """A line number as int, or None when the value is no positive integer."""
+    try:
+        line = int(value)
+    except (TypeError, ValueError):
+        return None
+    return line if line > 0 else None
+
+
+def patch_lines(patch):
+    """The right-side line numbers of one file's unified diff: added lines and
+    context lines (a diff made with --unified=0 has no context)."""
+    right, current = set(), None
+    for row in (patch or "").splitlines():
+        header = HUNK_HEADER.match(row)
+        if header:
+            current = int(header.group(1))
+        elif current is None or row.startswith("-") or row.startswith("\\"):
+            continue
+        else:
+            right.add(current)
+            current += 1
+    return right
+
+
+def diff_text_lines(text):
+    """{path: set of added or changed lines} of a `git diff --unified=0` output."""
+    chunks = []
+    for row in text.splitlines():
+        if row.startswith(DIFF_FILE_HEADER):
+            chunks.append([])
+        elif chunks:
+            chunks[-1].append(row)
+    lines = {}
+    for rows in chunks:
+        headers = itertools.takewhile(lambda r: not HUNK_HEADER.match(r), rows)
+        target = next((r[len(DIFF_NEW_PATH):].rstrip("\t") for r in headers
+                       if r.startswith(DIFF_NEW_PATH)), None)
+        if target is None or target == DIFF_NO_FILE:
+            continue
+        if target.startswith(DIFF_NEW_PREFIX):
+            target = target[len(DIFF_NEW_PREFIX):]
+        lines.setdefault(target, set()).update(patch_lines("\n".join(rows)))
+    return lines
+
+
+def git_diff_lines(base, head, cwd=None):
+    """{path: lines added or changed in git diff base..head}, git run in cwd."""
+    span = f"{base}..{head}"
+    try:
+        r = subprocess.run([*GIT_DIFF, span], cwd=cwd, capture_output=True, text=True)
+    except OSError as exc:
+        raise Invalid(f"cannot run git for the delta {span}: {exc}")
+    if r.returncode != 0:
+        error = " ".join(r.stderr.split()) or f"git exit {r.returncode}"
+        raise Invalid(f"cannot compute the delta {span}: {error}")
+    return diff_text_lines(r.stdout)
+
+
+def finding_position(kind, finding):
+    """(path, line) of a finding; either is None when the finding does not name it."""
+    if kind == CORRECTNESS_KIND:
+        return finding["file"], positive_line(finding.get("line"))
+    match = LOCATION.match(str(finding.get("location") or ""))
+    return (match["path"], int(match["line"])) if match else (None, None)
+
+
+def filter_delta(data, changed):
+    """A copy of data without the findings that are not on a line of changed
+    ({path: lines}); returns (copy, number of findings dropped)."""
+    narrowed, dropped = dict(data), 0
+    for kind in FINDING_KINDS:
+        if kind not in data:
+            continue
+        kept = []
+        for f in data[kind]:
+            path, line = finding_position(kind, f)
+            if line is not None and line in changed.get(path, ()):
+                kept.append(f)
+            else:
+                dropped += 1
+        narrowed[kind] = kept
+    return narrowed, dropped
+
+
+def narrow_to_delta(data, cwd=None):
+    """The one delta filter of /pre-merge --since, shared with pre-merge-post.py:
+    (data narrowed to the lines of git diff base..head, delta report), or
+    (data, None) without "delta". Raises Invalid when git cannot diff."""
+    delta = data.get(DELTA_KEY)
+    if delta is None:
+        return data, None
+    base, head = delta["base"], delta["head"]
+    narrowed, dropped = filter_delta(data, git_diff_lines(base, head, cwd))
+    return narrowed, {"base": base, "head": head, "dropped": dropped,
+                      "line": f"{dropped} findings outside {base}..{head} dropped (delta review)"}
 
 
 # --- mapping ------------------------------------------------------------------
@@ -342,6 +488,7 @@ def main(argv=None):
         text = Path(args.input).read_text(encoding="utf-8") if args.input else sys.stdin.read()
         data = json.loads(text)
         validate(data)
+        data, delta = narrow_to_delta(data)
     except (OSError, UnicodeDecodeError) as exc:
         print(f"pre-merge-verdict: cannot read input: {exc}", file=sys.stderr)
         return EXIT_INVALID
@@ -353,6 +500,8 @@ def main(argv=None):
         return EXIT_INVALID
 
     result = evaluate(data)
+    if delta is not None:
+        result["delta"] = delta
     log_path = Path(os.environ.get(LOG_ENV) or DEFAULT_LOG)
     rows = log_rows(data, result["verdict"])
     result["log"] = {"path": str(log_path), "rows": len(rows), "written": write_log(log_path, rows)}
