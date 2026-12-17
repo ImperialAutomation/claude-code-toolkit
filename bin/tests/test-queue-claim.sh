@@ -341,6 +341,8 @@ check "--help prints usage" "yes" "$(contains "$OUT" "sage")"
 check "--help names agent-failed" "yes" "$(contains "$OUT" "agent-failed")"
 check "--help names agent-pr" "yes" "$(contains "$OUT" "agent-pr")"
 check "--help names agent-rework" "yes" "$(contains "$OUT" "agent-rework")"
+check "--help names the rework cap (#508)" "yes yes" \
+    "$(contains "$OUT" "REWORK_ROUND_LIMIT") $(contains "$OUT" "merge, close or take over by hand")"
 check "--help names claim --rework" "yes" "$(contains "$OUT" "claim --rework")"
 check "--help names release rework" "yes" "$(contains "$OUT" "rework <url>")"
 check "--help names --tokens" "yes" "$(contains "$OUT" "--tokens")"

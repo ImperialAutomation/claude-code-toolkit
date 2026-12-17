@@ -19,6 +19,16 @@ no `needs-human`, still works (`<toolkit-root>/docs/escalation-list.md`,
 `<toolkit-root>` printed by `~/.claude/bin/toolkit-root.sh`). The loop pushes to
 the existing PR branch and never opens a PR.
 
+A PR gets one rework round (#503 D4, #508): `REWORK_ROUND_LIMIT = 1` in
+`queue-decision-card.py`, counted by the round comments of R4 step 3. A
+hand-back of a PR that already has one is refused by `claim --rework`
+itself, before any label moves: one `<!-- queue-runner -->` comment on the PR
+("rework limit reached (`REWORK_ROUND_LIMIT` round): merge, close or take over
+by hand"), `agent-rework` off the PR and its issues, the PR in
+`queue:needs-decision`, `needs-human` left alone, a line on stderr. Such an
+issue is never printed, so this reference never runs for it; the claim goes
+on with the next candidate. The human merges, closes or takes over the PR.
+
 The sub-agents are the **Fix round** and the **Reviewer** of
 `~/.claude/skills/queue-run/references/review-and-fix.md`, with unchanged
 inputs; Read that file before the first spawn. While one of them runs, the
@@ -146,7 +156,11 @@ input since the cutoff, and resolves a rejected one; a human reviewer's
 rejected thread stays open. The second thread round's `ROUND` lines join the
 lists below. A heading with no entries says `none`. A `left (scope)` line counts as a
 `left` finding in R5; a `followup` line never does. The marker line comes first: R3 of the
-next round finds the cutoff by it.
+next round finds the cutoff by it. The marker line and the heading, exactly
+as above, are also what `queue-decision-card.py` counts against
+`REWORK_ROUND_LIMIT`: once this comment is posted, the PR had its rework
+round and `claim --rework` refuses the next hand-back. A round without
+`FIXED` posts none, so it keeps its retry.
 
 Tokens: sum the files that measured, as in Step 4c, into `-review.json` and
 `-fix.json`, and both phases into `/tmp/<project>-queue-tokens-<N>.json` when
@@ -200,7 +214,10 @@ failure gets its one retry through the next `claim --rework`, a second one
 adds `needs-human` (D5). A release with `needs-human` waits for the human's
 next hand-back on the PR; the claim only counts a reply posted after the
 loop's last marker comment on the PR or the issue, so the reply this round
-answered never starts another. Every rework release counts toward `--budget` (D2).
+answered never starts another. After a `rework` release the PR has its
+round comment, so it reached `REWORK_ROUND_LIMIT`: a later hand-back is
+refused by `claim --rework` (see the intro), and the PR is the human's to
+merge, close or take over. Every rework release counts toward `--budget` (D2).
 Then `queue-budget.sh worked` as in Step 5.
 
 ## Report line (Step 7)

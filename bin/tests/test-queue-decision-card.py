@@ -591,6 +591,12 @@ r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True,
 check("--help exits 0", r.returncode == 0)
 check("--help documents the markers, the answer format and the exit codes",
       CARD_MARKER in r.stdout and "1A 2C" in r.stdout and "go" in r.stdout and "Exit codes" in r.stdout)
+check("--help documents rework-limit, the handback field and REWORK_ROUND_LIMIT (#508)",
+      "rework-limit" in r.stdout and "rework_limit_reached" in r.stdout
+      and "REWORK_ROUND_LIMIT" in r.stdout)
+for doc in ("skills/queue-run/references/rework.md", "docs/escalation-list.md"):
+    check(f"{doc} names the rework cap REWORK_ROUND_LIMIT",
+          "REWORK_ROUND_LIMIT" in (BIN.parent / doc).read_text())
 
 tmp.cleanup()
 
