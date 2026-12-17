@@ -160,12 +160,15 @@ rejected one open for you.
 **One rework round per PR (#503, #508).** The cap is `REWORK_ROUND_LIMIT = 1`
 in `bin/queue-decision-card.py`, which also decides what counts as a round: a
 round comment on the PR (`<!-- queue-runner -->`, then `## Queue runner:
-rework round`). Only a fixed round posts one, so a rework that escalated or
-failed keeps its retry. A later hand-back of that PR, on the PR or by
-`agent-rework` on the issue, is refused: `claim --rework` posts one comment
-on the PR ("rework limit reached (`REWORK_ROUND_LIMIT` round): merge, close
-or take over by hand"), takes `agent-rework` off the PR and its issues, puts
-the PR in `queue:needs-decision` and leaves `needs-human` where it is. Then
+rework round`), which `queue-decision-card.py round` posts with those two
+lines from the constants it counts by. Only a fixed round posts one, so a
+rework that escalated or failed keeps its retry. A later hand-back of that
+PR, on the PR or by `agent-rework` on the issue, is refused: `claim --rework`
+puts the PR in `queue:needs-decision`, posts one comment on the PR ("rework
+limit reached (`REWORK_ROUND_LIMIT` round): merge, close or take over by
+hand"), and takes `agent-rework` off the PR and then off its issues, which
+get `needs-human` instead, so the PR shows under "Waiting on you". A step
+that fails stops the refusal there, and the next claim retries it. Then
 it is yours: merge the PR as it is, close it, or finish it by hand. A later
 `claim --rework` leaves the refused PR alone; a new hand-back is refused the
 same way.
