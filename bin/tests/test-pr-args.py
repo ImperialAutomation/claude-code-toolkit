@@ -91,6 +91,18 @@ class ParseTest(unittest.TestCase):
         command = f"{WRAP} --body-file - --base main <<EOF\nit's\nEOF\necho after"
         self.assertEqual(self.parse(command)[3:], ("main", "-"))
 
+    def test_quoted_heredoc_marker_is_text(self):
+        command = f"echo '<<X'\n{WRAP} --base main"
+        self.assertEqual(self.parse(command)[3], "main")
+
+    def test_backslash_newline_continues_the_call(self):
+        command = f"{WRAP} --repo /wt \\\n  --base main \\\n  --body-file pr.md"
+        self.assertEqual(self.parse(command)[2:], ("/wt", "main", "pr.md"))
+
+    def test_apostrophe_in_double_quotes_keeps_continuation(self):
+        command = f"{WRAP} --title \"it's\" \\\n  --base main"
+        self.assertEqual(self.parse(command)[3], "main")
+
     def test_no_pr_call(self):
         for command in (
             "grep x bin/git-push-pr-merge.sh",

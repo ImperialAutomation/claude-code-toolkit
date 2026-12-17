@@ -29,7 +29,7 @@ Any other status is a crash, which the caller must treat as unreadable.
 
 Tokenizing follows the shell: quotes keep a value whole, `;`, `&`, `|` and a
 newline separate commands even when glued to a word, and a redirect such as
-`2>&1` is no separator. Heredoc bodies are dropped first: they are data, and an
+`2>&1` is no separator; a backslash-newline continues the line. Heredoc bodies are dropped first: they are data, and an
 apostrophe in one must not unbalance the quotes of the rest. The first PR call
 wins; for each option the last value wins, as the scripts apply them.
 """
@@ -90,9 +90,50 @@ class Unreadable(Exception):
     pass
 
 
+def join_continuations(command):
+    """Remove each backslash-newline outside single quotes, as the shell does, so
+    a call continued over several lines stays one command."""
+    out, in_single, in_double, i = [], False, False, 0
+    while i < len(command):
+        char = command[i]
+        if char == "\\" and not in_single and command[i + 1:i + 2] == "\n":
+            i += 2
+            continue
+        if char == "\\" and not in_single:
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        if char == "'" and not in_double:
+            in_single = not in_single
+        elif char == '"' and not in_single:
+            in_double = not in_double
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def _single_quoted_positions(line):
+    """Indexes of `line` inside single quotes (not inside double quotes)."""
+    inside, in_single, in_double, i = set(), False, False, 0
+    while i < len(line):
+        char = line[i]
+        if char == "\\" and not in_single:
+            i += 2
+            continue
+        if char == "'" and not in_double:
+            in_single = not in_single
+        elif char == '"' and not in_single:
+            in_double = not in_double
+        elif in_single:
+            inside.add(i)
+        i += 1
+    return inside
+
+
 def strip_heredoc_bodies(command):
     """Drop the body lines of every heredoc; keep each opening line and the
-    lines after the terminator. An unterminated heredoc runs to the end."""
+    lines after the terminator. An unterminated heredoc runs to the end. A `<<`
+    inside single quotes is text, not a heredoc."""
     out = []
     lines = command.split("\n")
     i = 0
@@ -100,7 +141,10 @@ def strip_heredoc_bodies(command):
         line = lines[i]
         out.append(line)
         i += 1
+        quoted = _single_quoted_positions(line)
         for match in HEREDOC_RE.finditer(line):
+            if match.start() in quoted:
+                continue
             word = match.group(3)
             while i < len(lines) and lines[i].strip() != word:
                 i += 1
@@ -110,7 +154,7 @@ def strip_heredoc_bodies(command):
 
 def split_segments(command):
     """Token lists of the commands in `command`, redirects removed."""
-    lexer = shlex.shlex(strip_heredoc_bodies(command), posix=True, punctuation_chars=PUNCTUATION)
+    lexer = shlex.shlex(strip_heredoc_bodies(join_continuations(command)), posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace = " \t"
     lexer.whitespace_split = True
     try:
