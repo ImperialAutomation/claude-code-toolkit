@@ -491,6 +491,21 @@ OUT=$(run_tk "$L" "$L" issue-18-widget); RC=$?
 check "exit zero" 0 "$RC"
 check_cleaned "$L" "$L-18" issue-18-widget
 
+echo "== 18b. toolkit: a git redirect at another repository changes nothing =="
+# An exported GIT_DIR/GIT_COMMON_DIR/GIT_WORK_TREE must not make the script
+# describe or clean up that repository instead of the one it runs in (#372).
+L=$(tk_fixture tk18b)
+tk_worktree "$L" 18 widget
+tk_merge_on_remote "$L" issue-18-widget
+O=$(newremote tk18b-other main)
+git -C "$O" branch -q issue-18-widget
+OTHER_BEFORE=$(git -C "$O" rev-parse HEAD; git -C "$O" branch --list)
+OUT=$(GIT_DIR="$O/.git" GIT_COMMON_DIR="$O/.git" GIT_WORK_TREE="$O" run_tk "$L" "$L-18"); RC=$?
+check "exit zero" 0 "$RC"
+check_cleaned "$L" "$L-18" issue-18-widget
+check "other repository untouched" "$OTHER_BEFORE" \
+    "$(git -C "$O" rev-parse HEAD; git -C "$O" branch --list)"
+
 echo "== 19. toolkit: several merged worktrees, no argument -> lists, refuses =="
 L=$(tk_fixture tk19)
 tk_worktree "$L" 19 alpha

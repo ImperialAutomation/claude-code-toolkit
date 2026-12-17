@@ -38,7 +38,9 @@
 # in the same command chain, through an `env -C`/`--chdir` prefix and through
 # git's own -C options. Leading VAR=value assignments are skipped, and a
 # command-running wrapper (`cmd-save.sh <out> gh pr checkout 1`) is judged by
-# the command it runs.
+# the command it runs. An exported GIT_DIR/GIT_WORK_TREE is followed the way
+# the guarded command follows it: one pointing at the live checkout counts
+# from any directory, one pointing elsewhere takes the command away from it.
 #
 # Installation: register in settings.json under PreToolUse / matcher "Bash":
 #   { "type": "command", "command": "~/.claude/bin/hook-block-toolkit-live-checkout.sh" }
@@ -61,8 +63,16 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 # Cheap prefilter: most commands never mention a verb that moves HEAD.
 echo "$COMMAND" | grep -qE '(checkout|switch|bisect|\<co\>)' || exit 0
 
+# The live checkout itself is identified through the lib, whose git calls run
+# with the git environment cleared, so an exported GIT_DIR or GIT_COMMON_DIR
+# cannot hide it (#372). Its git directory holds the HEAD a checkout moves.
+# The target tree is judged in the caller's environment instead (in_live_tree):
+# that is the environment the guarded command runs in.
+# Loaded once here, so the lib's calls in the subshells below reuse the list.
+git_env_load || true
 LIVE_ROOT=$(live_checkout_root)
 [ -z "$LIVE_ROOT" ] && exit 0
+LIVE_GIT_DIR=$(lc_git -C "$LIVE_ROOT" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
 
 # Tokenize like a shell would (quotes, chains), one NUL-terminated token per
 # word or operator. Unparseable input yields nothing and is allowed: git will
@@ -150,12 +160,18 @@ EOF
     exit 2
 }
 
-# Succeed when <dir> lies in the live checkout's own working tree. A linked
-# worktree has its own top level, so it never matches.
+# Succeed when a git command run from <dir> acts on the live checkout: its
+# working tree is the live top level, or its git directory is the live one
+# (where HEAD lives). Judged with the caller's environment, which the guarded
+# command inherits: an exported GIT_DIR/GIT_WORK_TREE pointing AT the live
+# checkout counts from any directory, one pointing elsewhere moves nothing
+# here. A linked worktree has its own top level and git directory, so it never
+# matches.
 in_live_tree() { # dir
-    local root
-    root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
-    [ "$root" = "$LIVE_ROOT" ]
+    local root gitdir
+    root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [ "$root" = "$LIVE_ROOT" ] && return 0
+    gitdir=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+    [ "$gitdir" = "$LIVE_GIT_DIR" ]
 }
 
 # Judge `git bisect <sub>` run in <dir>. Every step of a bisect (start with or
@@ -247,7 +263,10 @@ judge_git() { # cwd words...
     if [ "$sub" = checkout ]; then
         [ ${#positional[@]} -gt 1 ] && return 0
         # A lone argument that is no commit is a path; git reads it that way too.
-        git -C "$LIVE_ROOT" rev-parse --verify -q "${positional[0]}^{commit}" >/dev/null 2>&1 || return 0
+        # Resolved in the caller's environment, like in_live_tree and the
+        # guarded command: an exported GIT_DIR decides which repository's
+        # refs the argument names.
+        git -C "$dir" rev-parse --verify -q "${positional[0]}^{commit}" >/dev/null 2>&1 || return 0
     fi
     block "$LIVE_ROOT" "$base"
 }

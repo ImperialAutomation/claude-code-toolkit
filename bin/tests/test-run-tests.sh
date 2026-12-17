@@ -45,9 +45,10 @@ export GIT_CONFIG_NOSYSTEM=1
 # $HOME and the writes below would land in the user's real global config.
 export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
 # An exported GIT_DIR, GIT_COMMON_DIR, GIT_INDEX_FILE or the like would send
-# the fixture's init/add/commit into another repository.
+# the fixture's init/add/commit into another repository. The library comes
+# from this test's own tree, not from next to the runner under test.
 # shellcheck source=bin/lib/git-env.sh
-. "$(dirname "$RUNNER")/lib/git-env.sh"
+. "$SCRIPT_DIR/../lib/git-env.sh"
 git_env_isolate || { echo "cannot clear the git environment" >&2; exit 1; }
 git config --global user.name test
 git config --global user.email test@example.com
@@ -177,17 +178,22 @@ check "nothing ran under an exported GIT_COMMON_DIR" "" "$(ran)"
 check "the GIT_COMMON_DIR refusal says why" "yes" "$(contains "$OUT" "not a checkout of")"
 
 # Redirecting variables do not refuse a real worktree, and the test itself
-# runs without GIT_DIR and GIT_WORK_TREE, so its fixture git calls cannot
-# reach the caller's repository.
+# runs without any of them, so its fixture git calls cannot reach the caller's
+# repository or index. The caller's git configuration still reaches it.
 cat > "$WT/bin/tests/test-env.sh" <<'EOF'
 #!/bin/bash
-echo "$(basename "$0") $PWD ${GIT_DIR:-unset} ${GIT_WORK_TREE:-unset}" >> "$MARK"
+echo "$(basename "$0") $PWD ${GIT_DIR:-unset} ${GIT_WORK_TREE:-unset} ${GIT_COMMON_DIR:-unset} ${GIT_INDEX_FILE:-unset} ${GIT_OBJECT_DIRECTORY:-unset}" >> "$MARK"
+echo "config ${GIT_CONFIG_COUNT:-unset} ${GIT_CONFIG_PARAMETERS:-unset}" >> "$MARK"
 EOF
 rm -f "$MARK"
 OUT=$(env -C "$T" GIT_COMMON_DIR="$OTHER/.git" GIT_DIR="$OTHER/.git" GIT_WORK_TREE="$OTHER" \
+    GIT_INDEX_FILE="$OTHER/.git/index" GIT_OBJECT_DIRECTORY="$OTHER/.git/objects" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=x.y GIT_CONFIG_VALUE_0=z GIT_CONFIG_PARAMETERS="'a.b=c'" \
     bash "$LIVE" --repo "$WT" test-env.sh 2>&1); STATUS=$?
 check "exported git redirect variables still admit a registered worktree" "0" "$STATUS"
-check "the test ran in the worktree without GIT_DIR and GIT_WORK_TREE" "test-env.sh $WT unset unset" "$(ran)"
+check "the test ran in the worktree without any git redirect variable" \
+    "test-env.sh $WT unset unset unset unset unset" "$(ran | head -1)"
+check "the test still sees the caller's GIT_CONFIG_*" "config 1 'a.b=c'" "$(ran | tail -1)"
 
 echo "== absolute path to a test =="
 run "$LIVE" "$WT/bin/tests/test-alpha.sh"

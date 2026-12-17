@@ -148,6 +148,17 @@ check "unmatched hint is still an error" "1" "$(run "$MAIN" --issue 4242 nope >/
 # Detection must still win when it does match.
 check "matched --issue still wins" "$DEV1" "$(run "$MAIN" --issue 77)"
 
+echo "== 3d. a git redirect at another repository changes nothing =="
+# An exported GIT_DIR/GIT_COMMON_DIR/GIT_WORK_TREE must not make the script
+# describe that repository instead of the one the caller stands in (#372).
+redirected() { # cwd [args...]
+    GIT_DIR="$OTHER/.git" GIT_COMMON_DIR="$OTHER/.git" GIT_WORK_TREE="$OTHER" run "$@"
+}
+check "redirect: no argument resolves to the caller's tree" "$DEV1" "$(redirected "$DEV1")"
+check "redirect: --issue matches the caller's repository" "$DEV2" "$(redirected "$MAIN" --issue 108)"
+check "redirect: the other repository is still refused" "1" \
+    "$(redirected "$MAIN" "$OTHER" >/dev/null 2>&1; echo $?)"
+
 echo "== 4. ambiguity is refused, never resolved by picking one =="
 # 'dev' matches both dev1 and dev2. Picking either would be a coin flip whose
 # loss is a commit in a tree the user never opened.

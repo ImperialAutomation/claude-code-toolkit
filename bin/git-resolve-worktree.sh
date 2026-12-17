@@ -92,6 +92,14 @@ if [[ -n "$SLUG" && ! "$SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
     usage
 fi
 
+# An exported GIT_DIR, GIT_COMMON_DIR or the like would make every git call
+# below describe that repository instead (#372), so they are cleared first. The
+# caller's GIT_CONFIG_* stay: they carry settings (auth, proxy) for the fetch.
+if ! git_env_isolate --keep-config; then
+    echo "git-resolve-worktree.sh: cannot clear the git environment" >&2
+    exit 1
+fi
+
 # Everything is judged against the repository the caller is standing in. Without
 # one there is no worktree list to search and no sane default to fall back to.
 CURRENT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)

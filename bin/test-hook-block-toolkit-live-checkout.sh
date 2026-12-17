@@ -34,6 +34,8 @@ git init -q -b main "$OTHER"
 git -C "$OTHER" config user.email test@example.com
 git -C "$OTHER" config user.name test
 git -C "$OTHER" commit -q --allow-empty -m init
+# A branch only the unrelated repository has.
+git -C "$OTHER" branch ow
 
 LIVE_HOME="$BASE/home"
 mkdir -p "$LIVE_HOME/.claude"
@@ -43,11 +45,13 @@ mkdir -p "$PLAIN_HOME/.claude/bin"
 
 fail=0
 LAST_STDERR=""
+# Extra environment for the hook, as VAR=value words; empty by default.
+REDIRECT=()
 check() { # want_exit description cwd command [home]
   local want=$1 desc=$2 cwd=$3 cmd=$4 home=${5:-$LIVE_HOME} got
   LAST_STDERR=$(printf '{"cwd":%s,"tool_input":{"command":%s}}' \
       "$(printf '%s' "$cwd" | jq -Rs .)" "$(printf '%s' "$cmd" | jq -Rs .)" \
-    | (cd "$BASE" && HOME="$home" "$HOOK") 2>&1 >/dev/null)
+    | (cd "$BASE" && env ${REDIRECT[@]+"${REDIRECT[@]}"} HOME="$home" "$HOOK") 2>&1 >/dev/null)
   got=$?
   if [ "$got" = "$want" ]; then
     echo "ok   ($got) $desc"
@@ -186,6 +190,33 @@ check 0 "no symlink: checkout -b"                 "$TK" "git checkout -b x" "$PL
 check 0 "no symlink: switch feature"              "$TK" "git switch feature" "$PLAIN_HOME"
 check 0 "no symlink: gh pr checkout"              "$TK" "gh pr checkout 365" "$PLAIN_HOME"
 check 0 "no symlink: bisect start"                "$TK" "git bisect start" "$PLAIN_HOME"
+
+# An exported git redirect is judged the way the guarded command follows it.
+# Pointing at an unrelated repository, the command acts there, not on the live
+# checkout, even when run from inside it.
+REDIRECT=(GIT_DIR="$OTHER/.git" GIT_COMMON_DIR="$OTHER/.git" GIT_WORK_TREE="$OTHER")
+check 0 "redirect elsewhere: checkout -b"         "$TK" "git checkout -b x"
+check 0 "redirect elsewhere: switch feature"      "$TK" "git switch feature"
+check 0 "redirect elsewhere: bisect start"        "$TK" "git bisect start"
+check 0 "redirect elsewhere: gh pr checkout"      "$TK" "gh pr checkout 365"
+check 0 "redirect elsewhere: worktree switch"     "$WT" "git switch feature"
+# Pointing at the live checkout, the command moves it from any directory.
+REDIRECT=(GIT_DIR="$TK/.git" GIT_WORK_TREE="$TK")
+check 2 "redirect at live: checkout -b"           "$OTHER" "git checkout -b x"
+check 2 "redirect at live: switch feature"        "$OTHER" "git switch feature"
+check 2 "redirect at live: bisect start"          "$OTHER" "git bisect start"
+check 0 "redirect at live: switch main"           "$OTHER" "git switch main"
+# GIT_DIR alone: HEAD moves in the live git directory, files land in the cwd.
+REDIRECT=(GIT_DIR="$TK/.git")
+check 2 "GIT_DIR at live: switch feature"         "$OTHER" "git switch feature"
+# Only the git directory elsewhere: git takes the cwd as the working tree and
+# would write the other repository's files into the live checkout.
+REDIRECT=(GIT_DIR="$OTHER/.git")
+check 2 "GIT_DIR elsewhere, cwd live: switch -c"  "$TK" "git switch -c x"
+# The lone checkout argument is resolved in that repository too: a branch only
+# it has is a branch to git, not a path.
+check 2 "GIT_DIR elsewhere, cwd live: checkout <its branch>" "$TK" "git checkout ow"
+REDIRECT=()
 
 # The hook must only ever judge, never act.
 if [ "$(git -C "$TK" branch --show-current)" = main ]; then

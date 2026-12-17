@@ -42,11 +42,39 @@ git_env_load() {
     GIT_ENV_NAMES+=("${GIT_ENV_DISCOVERY_VARS[@]}")
 }
 
-# Unset every name of git_env_load in the calling shell. Fails, changing
-# nothing, when git cannot list them; fails too when one of them is readonly.
+# The names of git_env_load that carry the caller's git configuration
+# (GIT_CONFIG_COUNT also covers the GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> it
+# points at, which git does not list). They change settings, not which
+# repository git describes. Named one by one: any other name git lists, also a
+# later one that happens to start with GIT_CONFIG, is cleared.
+GIT_ENV_CONFIG_VARS=(GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT)
+
+# Unset every name of git_env_load in the calling shell; with --keep-config,
+# every name except the configuration ones above. Fails, changing nothing, when
+# git cannot list them or on an unknown argument. Fails too when one of them is
+# readonly: the other names are still unset, the readonly one stays.
 # Call it in a subshell (`( git_env_isolate && git ... )`,
 # `$(git_env_isolate && git ...)`) to clear only that git call's environment.
-git_env_isolate() {
+git_env_isolate() { # [--keep-config]
+    local keep_config=false
+    case "${1:-}" in
+        "") ;;
+        --keep-config) keep_config=true ;;
+        *) echo "git_env_isolate: unknown argument: $1" >&2; return 1 ;;
+    esac
     git_env_load || return 1
-    unset "${GIT_ENV_NAMES[@]}" 2>/dev/null
+    local names=("${GIT_ENV_NAMES[@]}") name keep kept
+    if $keep_config; then
+        names=()
+        # Compared name by name, so the caller's IFS does not matter.
+        for name in "${GIT_ENV_NAMES[@]}"; do
+            kept=false
+            for keep in "${GIT_ENV_CONFIG_VARS[@]}"; do
+                [[ "$name" == "$keep" ]] && kept=true && break
+            done
+            $kept || names+=("$name")
+        done
+    fi
+    # -v: a shell function of the same name is not a variable to clear.
+    unset -v "${names[@]}" 2>/dev/null
 }

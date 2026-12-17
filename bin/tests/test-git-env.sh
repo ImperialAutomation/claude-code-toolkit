@@ -76,6 +76,60 @@ OUT=$(env GIT_COMMON_DIR=/redirected "$BASH" -c '
     git_env_isolate; echo "status $? ${GIT_COMMON_DIR-unset}"' _ "$LIB" "$EMPTY")
 check "reuses the list git_env_load read" "status 0 unset" "$OUT"
 
+echo "== git_env_isolate --keep-config =="
+# Only the configuration names survive; every redirect is still cleared.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_COMMON_DIR=/redirected GIT_INDEX_FILE=/redirected GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=kept GIT_CONFIG_PARAMETERS="'a.b=c'" "$BASH" -c '
+    . "$1"
+    git_env_isolate --keep-config; echo "status $? ${GIT_COMMON_DIR-unset} ${GIT_INDEX_FILE-unset}"
+    echo "${GIT_CONFIG_COUNT-unset} ${GIT_CONFIG_PARAMETERS-unset} $(git config user.name)"' _ "$LIB")
+check "--keep-config clears the redirect set" "status 0 unset unset" "$(head -1 <<<"$OUT")"
+check "--keep-config keeps the caller's git config" "1 'a.b=c' kept" "$(tail -n +2 <<<"$OUT")"
+
+# Without it the configuration names go too.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_CONFIG_COUNT=1 GIT_CONFIG_PARAMETERS="'a.b=c'" "$BASH" -c '
+    . "$1"; git_env_isolate; echo "${GIT_CONFIG_COUNT-unset} ${GIT_CONFIG_PARAMETERS-unset}"' _ "$LIB")
+check "without --keep-config the git config goes too" "unset unset" "$OUT"
+
+# Only the named configuration variables are kept: another listed name that
+# starts with GIT_CONFIG (a later git may add one) is cleared.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_CONFIG_FUTURE=/redirected GIT_CONFIG_COUNT=0 "$BASH" -c '
+    . "$1"; GIT_ENV_NAMES=(GIT_CONFIG_FUTURE GIT_CONFIG_COUNT)
+    git_env_isolate --keep-config; echo "status $? ${GIT_CONFIG_FUTURE-unset} ${GIT_CONFIG_COUNT-unset}"' _ "$LIB")
+check "--keep-config keeps only the named config variables" "status 0 unset 0" "$OUT"
+
+# The caller's IFS does not decide which names are kept.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_COMMON_DIR=/redirected GIT_CONFIG_COUNT=0 "$BASH" -c '
+    . "$1"; IFS=""
+    git_env_isolate --keep-config; echo "status $? ${GIT_COMMON_DIR-unset} ${GIT_CONFIG_COUNT-unset}"' _ "$LIB")
+check "--keep-config keeps the config names under an empty IFS" "status 0 unset 0" "$OUT"
+
+# An unknown argument fails it and clears nothing, so a typo is not silent.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_COMMON_DIR=/redirected GIT_CONFIG_COUNT=0 "$BASH" -c '
+    . "$1"
+    git_env_isolate --keep-configs 2>/dev/null; echo "status $? ${GIT_COMMON_DIR-unset} ${GIT_CONFIG_COUNT-unset}"' _ "$LIB")
+check "an unknown argument fails and changes nothing" "status 1 /redirected 0" "$OUT"
+
+echo "== unset hygiene =="
+# A shell function named like a git variable survives; only the variable goes.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env -u GIT_DIR "$BASH" -c '
+    . "$1"; GIT_DIR() { :; }
+    git_env_isolate; echo "status $? $(type -t GIT_DIR)"' _ "$LIB")
+check "a same-named shell function survives" "status 0 function" "$OUT"
+
+# A readonly name fails it, but the others are still cleared.
+# shellcheck disable=SC2016 # expanded by the child, not here
+OUT=$(env GIT_DIR=/redirected GIT_COMMON_DIR=/redirected "$BASH" -c '
+    . "$1"; readonly GIT_DIR
+    git_env_isolate; echo "status $? ${GIT_COMMON_DIR-unset}"' _ "$LIB")
+check "a readonly name leaves the others cleared" "status 1 unset" "$OUT"
+
 echo
 echo "Results: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
