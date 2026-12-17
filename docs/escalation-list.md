@@ -92,7 +92,7 @@ number, never the matched text, so the hit can be quoted in a public issue.
 | `needs-human` | Blocked on a decision; a comment, or the review of a `HUMAN` verdict, holds the question, the options and the recommendation. The review also puts it on the PR |
 | `agent-failed` | Agent run failed on this issue; a second failure adds needs-human. The queue runner claims it once more (one retry) |
 | `agent-pr` | The queue runner opened a PR for this issue; it replaces `agent-ready`, so the issue is not claimed again. When the PR is closed unmerged, a human swaps it back for `agent-ready` |
-| `agent-rework` | Set only by a human, on the PR or the issue: the issue's open agent PR needs another round (on the PR, the runner moves it onto the issue). The queue runner claims it before any `agent-ready` issue and without the WIP limit, pushes a fix round to the existing PR branch, re-reviews it and swaps the label for `agent-pr` (plus `needs-human` when the re-review or a finding needs a human). A failed or escalated rework keeps it. One round per PR (`REWORK_ROUND_LIMIT`): after that the runner refuses it and removes it ("Back to the loop after a review") |
+| `agent-rework` | Set only by a human, on the PR or the issue: the issue's open agent PR needs another round (on the PR, the runner moves it onto the issue). The queue runner claims it before any `agent-ready` issue and without the WIP limit, pushes a fix round to the existing PR branch, re-reviews it and swaps the label for `agent-pr` (plus `needs-human` when the re-review or a blocking finding needs a human). A failed or escalated rework keeps it. One round per PR (`REWORK_ROUND_LIMIT`): after that the runner refuses it and removes it ("Back to the loop after a review") |
 | `approved:permissions` | Human approved a category 1 hit on this issue |
 | `approved:leakage` | Human approved a category 2 hit on this issue |
 | `approved:interface` | Human approved a category 3 hit on this issue |
@@ -137,9 +137,25 @@ and its issues and moves `agent-rework` onto the issues. Adding
 `agent-rework` to the issue yourself, once it has no `needs-human`, works
 too. The iteration claims the issue, addresses the review input (your reply
 included) posted since its last round comment on the PR,
-and lists per finding what it fixed, rejected or left for you in a new round
-comment. A rework release counts toward `--budget` like any other release.
-The human still merges.
+and lists per finding what it fixed, rejected, declined (won't fix), filed
+as a follow-up or left for you in a new round comment. A rework release
+counts toward `--budget` like any other release. The human still merges.
+
+**What reaches you from a queue review (#503).** The limits named here,
+`THREAD_BUDGET` and `HIGH_THRESHOLD`, are defined in the "Limits" table of
+`skills/queue-run/SKILL.md`. A MEDIUM/LOW finding never needs you: the fix
+round settles each review-app thread by effort and impact (fixed, won't
+fix, a follow-up issue, or rejected) and resolves it; past `THREAD_BUDGET`
+threads per PR the rest become follow-up issues without a fix attempt. A
+re-review is a delta review of the commits since the reviewed head and
+lists its new MEDIUM/LOW findings in its body, never as threads, so no
+further round follows. A follow-up issue has no label: triage it yourself.
+A PR gets `needs-human` and a decision card only for a `HUMAN` verdict, a
+`BLOCKING` that survived its one fix round, a first review with
+`HIGH_THRESHOLD` or more blocking reasons (no fix round runs then), a
+blocking finding left for you, or a failed or escalated step. Threads you
+open yourself keep the old rule: the loop answers them and leaves a
+rejected one open for you.
 
 **One rework round per PR (#503, #508).** The cap is `REWORK_ROUND_LIMIT = 1`
 in `bin/queue-decision-card.py`, which also decides what counts as a round: a
