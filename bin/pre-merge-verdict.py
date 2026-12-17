@@ -33,11 +33,12 @@ unknown top-level key is an error, so a typo cannot drop a gate):
   }
 
   "delta" (#506) makes it a delta review: before anything else, every finding
-  of either review that is not on a line added or changed in
-  `git diff <base>..<head>` is dropped, so it neither blocks nor is listed
-  nor logged. A /code-review finding counts by its file and line, a /review
-  finding by a "location" of the form file:line; a finding without a line is
-  never on the delta, so it is dropped too. git runs in the current
+  of either review that is not about `git diff <base>..<head>` is dropped, so
+  it neither blocks nor is listed nor logged. A /code-review finding counts by
+  its file and line, a /review finding by a "location" of the form file:line
+  or file. A finding is kept when it is on a line added or changed there;
+  one without a line when its file is in that diff; one without a file (a
+  /review location "-" or empty) always (#515). git runs in the current
   directory, the checked-out tree under review; base and head are commit
   shas (7 to 40 lowercase hex). A delta that git cannot compute is invalid
   input (exit 2). pre-merge-post.py narrows its gates with the same function
@@ -171,6 +172,8 @@ DIFF_NO_FILE = "/dev/null"
 HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # A /review finding's location on a line: "path:line".
 LOCATION = re.compile(r"^(?P<path>.+?):(?P<line>\d+)$")
+# A /review location that names no file.
+NO_LOCATION = "-"
 
 EXIT_OK = 0
 EXIT_INVALID = 2
@@ -323,24 +326,37 @@ def git_diff_lines(base, head, cwd=None):
 
 
 def finding_position(kind, finding):
-    """(path, line) of a finding; either is None when the finding does not name it."""
+    """(path, line) of a finding; either is None when the finding does not name it.
+    A /review location without ":line" is a path; "-" or empty names no path."""
     if kind == CORRECTNESS_KIND:
         return finding["file"], positive_line(finding.get("line"))
-    match = LOCATION.match(str(finding.get("location") or ""))
-    return (match["path"], int(match["line"])) if match else (None, None)
+    location = str(finding.get("location") or "").strip()
+    match = LOCATION.match(location)
+    if match:
+        return match["path"], int(match["line"])
+    return (None, None) if location in ("", NO_LOCATION) else (location, None)
+
+
+def in_delta(path, line, changed):
+    """A finding at (path, line) is about the delta: no path at all, a path
+    in it without a line (#515 D1), or a changed line of that path."""
+    if path is None:
+        return True
+    if line is None:
+        return path in changed
+    return line in changed.get(path, ())
 
 
 def filter_delta(data, changed):
-    """A copy of data without the findings that are not on a line of changed
-    ({path: lines}); returns (copy, number of findings dropped)."""
+    """A copy of data without the findings that are not about changed
+    ({path: lines}, see in_delta); returns (copy, number of findings dropped)."""
     narrowed, dropped = dict(data), 0
     for kind in FINDING_KINDS:
         if kind not in data:
             continue
         kept = []
         for f in data[kind]:
-            path, line = finding_position(kind, f)
-            if line is not None and line in changed.get(path, ()):
+            if in_delta(*finding_position(kind, f), changed):
                 kept.append(f)
             else:
                 dropped += 1

@@ -364,16 +364,33 @@ r, out = delta_run(review_findings=[
     {"severity": "HIGH", "finding": "no line", "location": "-"},
     {"severity": "HIGH", "finding": "file only", "location": "bin/x.sh"},
     {"severity": "LOW", "finding": "kept low", "location": "bin/x.sh:10"}])
+blocking = out.get("blocking_reasons", [])
 check("delta: a /review finding counts by its file:line location (a path with a space too)",
-      out.get("verdict") == "BLOCKING" and len(out.get("blocking_reasons", [])) == 1
-      and "in a spaced path" in out["blocking_reasons"][0])
-check("delta: /review findings outside the delta or without a line are dropped",
-      out.get("delta", {}).get("dropped") == 3
+      out.get("verdict") == "BLOCKING" and any("in a spaced path" in t for t in blocking))
+check("delta (#515 D1): a /review finding without a line is kept when its path is in the delta, "
+      "or when it names no path ('-')",
+      any("file only" in t for t in blocking) and any("no line" in t for t in blocking)
+      and len(blocking) == 3)
+check("delta: a /review finding on an unchanged line is dropped",
+      out.get("delta", {}).get("dropped") == 1
       and [f for f in out.get("listed_findings", []) if "kept low" in f] != []
-      and not any("outside" in t or "no line" in t or "file only" in t
-                  for t in out.get("blocking_reasons", []) + out.get("listed_findings", [])))
+      and not any("outside" in t for t in blocking + out.get("listed_findings", [])))
+r, out = delta_run(review_findings=[
+    {"severity": "CRITICAL", "finding": "changed path", "location": "bin/x.sh"},
+    {"severity": "CRITICAL", "finding": "unchanged path", "location": "untouched.py"},
+    {"severity": "CRITICAL", "finding": "no path", "location": "-"},
+    {"severity": "CRITICAL", "finding": "empty location", "location": ""}])
+blocking = out.get("blocking_reasons", [])
+check("delta (#515): a lineless CRITICAL on a changed path blocks",
+      out.get("verdict") == "BLOCKING" and any("changed path" in t for t in blocking))
+check("delta (#515): a lineless finding at an unchanged path is dropped, one without a path kept",
+      out.get("delta", {}).get("dropped") == 1 and not any("unchanged path" in t for t in blocking)
+      and any("no path" in t for t in blocking) and any("empty location" in t for t in blocking))
 r, out = delta_run(correctness_findings=[finding(line=None, shadow="HIGH")])
-check("delta: a /code-review finding without a line is dropped",
+check("delta (#515): a /code-review finding without a line on a changed file is kept",
+      out.get("verdict") == "BLOCKING" and out.get("delta", {}).get("dropped") == 0)
+r, out = delta_run(correctness_findings=[finding(path="untouched.py", line=None, shadow="HIGH")])
+check("delta: a /code-review finding without a line on an unchanged file is dropped",
       out.get("verdict") == "APPROVE" and out.get("delta", {}).get("dropped") == 1)
 r, out = delta_run(correctness_findings=[finding(line=3, shadow="MEDIUM"),
                                          finding(line=4, shadow="MEDIUM")])
