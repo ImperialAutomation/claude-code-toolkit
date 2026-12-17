@@ -34,7 +34,8 @@ Input (--input, one JSON object; an unknown key is an error):
            JSON list); its questions come after those of --input
   --gates  a pre-merge-verdict.py input; its blocking_reasons (computed with
            that helper's rules, so MEDIUM/LOW findings never count) are added
-           to "blocking"
+           to "blocking". A "delta" in it narrows the findings first, as for
+           the verdict (narrow_to_delta; git runs in the current directory)
 
 Questions, in this order:
   1. the explicit questions (--input "questions", then one per "scope"
@@ -289,6 +290,8 @@ def load_input(path, human_path=None, gates_path=None):
     if gates_path:
         gates = P.load_json(gates_path, "--gates file")
         V.validate(gates)
+        # A delta review's gates are narrowed first, as pre-merge-post.py does (#515).
+        gates, _ = V.narrow_to_delta(gates)
         blocking += [r for r in V.evaluate(gates)["blocking_reasons"] if r not in blocking]
     return CardInput(reason.strip(), review_url.strip(), questions, scope, human, blocking,
                      _strings(data, "rejected"))

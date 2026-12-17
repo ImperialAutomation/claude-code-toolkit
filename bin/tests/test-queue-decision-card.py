@@ -166,13 +166,14 @@ def data_block(body):
     return None
 
 
-def run(*args, env_extra=None, keep=False):
+def run(*args, env_extra=None, keep=False, cwd=None):
     if not keep:
         reset_stub()
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     env.update(PATH=f"{STUBBIN}:{env['PATH']}", STUB=str(STUB), HOME=str(TMP / "home"))
     env.update(env_extra or {})
-    r = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True,
+                       cwd=cwd)
     try:
         out = json.loads(r.stdout)
     except ValueError:
@@ -266,6 +267,32 @@ r, _ = run("render", "--input", write_json("reason-only.json", {"reason": "re-re
            "--gates", write_json("gates.json", gates))
 check("--gates: blocking reasons come from pre-merge-verdict.py, listed findings do not",
       r.returncode == 0 and "tests: 1 failed" in r.stdout and "nit" not in r.stdout)
+
+# A --gates file of a delta review (#515): the card keeps only what the verdict keeps.
+DELTA_REPO = TMP / "delta-repo"
+DELTA_REPO.mkdir()
+
+
+def git(*args):
+    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                           "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          cwd=DELTA_REPO, capture_output=True, text=True, check=True).stdout.strip()
+
+
+git("init", "-q")
+(DELTA_REPO / "x.sh").write_text("one\ntwo\nthree\n")
+git("add", "-A")
+git("commit", "-q", "-m", "base")
+delta_base = git("rev-parse", "HEAD")
+(DELTA_REPO / "x.sh").write_text("one\nTWO\nthree\n")
+git("commit", "-q", "-am", "head")
+gates = {"repo": REPO, "pr": 42, "delta": {"base": delta_base, "head": git("rev-parse", "HEAD")},
+         "review_findings": [{"severity": "HIGH", "finding": "on the delta", "location": "x.sh:2"},
+                             {"severity": "HIGH", "finding": "old code", "location": "x.sh:3"}]}
+r, _ = run("render", "--input", write_json("reason-only.json", {"reason": "re-review BLOCKING"}),
+           "--gates", write_json("gates-delta.json", gates), cwd=DELTA_REPO)
+check("--gates with delta: 'Still blocking' lists only the findings the verdict keeps",
+      r.returncode == 0 and "on the delta" in r.stdout and "old code" not in r.stdout)
 
 human_file = write_json("pre-merge-human.json", HUMAN_INPUT["questions"][:1])
 r, _ = run("render", "--input", write_json("left.json", {
