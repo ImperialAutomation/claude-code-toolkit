@@ -512,5 +512,17 @@ carries the question numbers, option letters and recommendations as JSON.
 That reply hands the PR back: the next `claim --rework` takes it and moves
 the labels (#377, `references/rework.md`).
 
+On a PR that had its rework round (`REWORK_ROUND_LIMIT`, #508) the card is
+capped (#510): `claim --rework` refuses every hand-back there, so the card
+offers no round. `post` sees the round comment among the PR comments it
+reads and builds the capped card itself; the loop passes nothing extra. The
+explicit questions (`questions`, `--human`) stay as information for the
+human; the derived question and the `scope` questions are gone (the `scope`
+and `rejected` findings are listed as plain lines), and there is no `go`.
+The answer line reads "Rework limit reached: merge, close or take over by hand; a reply starts no round."
+and the data line carries `"answer": "none"`. `waiting` shows such a PR as
+`rework limit reached`. `render --rework-limit-reached` prints the same card
+without a gh call.
+
 Put the `card_url` of the result in the release note. Exit 3 (a gh error)
 is not retried: name the error in the note; the release goes on.

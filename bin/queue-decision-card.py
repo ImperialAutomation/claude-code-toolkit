@@ -6,6 +6,7 @@ block of the loop's status message, both from the same card data.
 
 Usage:
   queue-decision-card.py render  --input <file> [--human <file>] [--gates <file>]
+                                 [--rework-limit-reached]
   queue-decision-card.py post    --repo <owner/name> --pr <N> --input <file>
                                  [--human <file>] [--gates <file>]
   queue-decision-card.py waiting --repo <owner/name> [--json]
@@ -43,6 +44,17 @@ Questions, in this order:
      recommended A);
   3. none at all: "no decision needed; reply `go` to start a rework round".
 
+The capped card (#510), on a PR that reached the rework limit (see
+rework-limit below): no reply starts a round there, so the card offers none.
+The explicit questions of --input and --human stay, as information for the
+human's own decision; there is no scope question and no derived question (the
+scope findings and the rejected findings are listed as plain lines instead),
+and no `go`. Its answer line reads "Rework limit reached: merge, close or take over by hand; a reply starts no round."
+and its data line carries "answer": "none". `post` detects the limit from the
+PR comments it reads for the upsert; `render` builds it with
+--rework-limit-reached. On a PR without a rework round both build the card
+as above.
+
 The card: its body starts with the line `<!-- queue-runner -->` (so rework
 R3 and /refine never read it as review input) and then
 `<!-- queue-runner:decisions -->`, which identifies the card. Numbered
@@ -51,7 +63,7 @@ option is replaced, not doubled), the recommended option marked, the
 recommendation line, the blocking reasons, one line on how to answer, and a
 data line for scripts:
 
-  <!-- queue-runner:decisions-data {"version": 1, "answer": "choices|go",
+  <!-- queue-runner:decisions-data {"version": 1, "answer": "choices|go|none",
        "questions": [{"n": 1, "options": ["A", "B"], "recommendation": "A"}]} -->
 
   "recommendation" is the letter the recommendation names (a leading letter
@@ -60,8 +72,10 @@ data line for scripts:
 Answer format, what the human replies on the PR:
   choices   one <number><letter> per question, separated by spaces: `1A 2C`
   go        the word `go` (the card has no question)
+  none      no answer: the capped card; a reply is refused by `claim --rework`
 
-render:  prints the card body; no gh call.
+render:  prints the card body; no gh call. --rework-limit-reached builds the
+         capped card.
 post:    upserts the card on the PR as the logged-in gh user (the account
          the loop comments with): the PR comments are read (paginated); the
          oldest comment whose body starts with both marker lines is edited;
@@ -69,7 +83,7 @@ post:    upserts the card on the PR as the logged-in gh user (the account
          starting with "> ") is not a card. Never creates a second card.
          Result on stdout:
            {"status": "created|updated", "card_url": "...", "comment_id": 1,
-            "questions": 2, "answer": "choices|go", "duplicates": 0}
+            "questions": 2, "answer": "choices|go|none", "duplicates": 0}
          "duplicates" counts further cards that were left alone.
 waiting: the PRs that wait on the human: the open issues with both
          `needs-human` and `agent-pr`, mapped to the open PRs that close
@@ -79,7 +93,9 @@ waiting: the PRs that wait on the human: the open issues with both
            - PR #42 (issue #17): 2 questions, decision card <url>
            - PR #45 (issue #20): no decision needed, reply `go`, decision card <url>
            - PR #47 (issue #22): no decision card, <pr url>
+           - PR #49 (issue #24): rework limit reached, decision card <url>
 
+         (the last one a capped card, "answer": "none").
          Prints nothing when no PR waits. --json prints a list instead:
            [{"pr": 42, "pr_url": "...", "issues": [17], "questions": 2,
              "answer": "choices", "card_url": "..."}]
@@ -106,7 +122,9 @@ handback: the open PRs the human handed back to the loop for a rework
          "reply_url" and "reply" are null for "label". "answer_problem" says
          why a reply is not in the card's answer format (the first non-empty
          line: `go`, or one known <number><letter> per question), else null;
-         such a reply still hands the PR back, as a free-text answer.
+         such a reply still hands the PR back, as a free-text answer. A reply
+         to a capped card ("answer": "none") gets "the rework limit is
+         reached; the card takes no answer".
          "rework_limit_reached" is the rework-limit answer for the PR:
          `claim --rework` refuses such a hand-back (#508).
 rework-limit: prints `true` when the PR had its rework rounds, else `false`.
@@ -134,6 +152,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import namedtuple
 from pathlib import Path
 
 BIN_DIR = Path(__file__).resolve().parent
@@ -150,6 +169,8 @@ DATA_VERSION = 1
 
 ANSWER_CHOICES = "choices"
 ANSWER_GO = "go"
+# A card on a PR that reached REWORK_ROUND_LIMIT (#510): it takes no answer.
+ANSWER_NONE = "none"
 INPUT_KEYS = ("reason", "review_url", "questions", "blocking", "rejected", "scope")
 
 PR_LABEL = "agent-pr"
@@ -200,6 +221,11 @@ SCOPE_QUESTION = "Is this finding in the scope of this PR? {finding}"
 SCOPE_OPTIONS = ["Fix it in this PR: a rework round addresses it",
                  "Out of scope: the next round files a follow-up issue and leaves it out of this PR"]
 SCOPE_RECOMMENDATION = "A: the review raised it on this PR, and its scope is not clearly elsewhere"
+# The capped card (#510): what replaces the derived questions and the answer line.
+LIMIT_TEXT = "Rework limit reached: merge, close or take over by hand; a reply starts no round"
+LIMIT_SCOPE_TITLE = "Scope unclear (no question after the rework limit):"
+REJECTED_TITLE = "Rejected by the fix round:"
+LIMIT_ANSWER_PROBLEM = "the rework limit is reached; the card takes no answer"
 
 
 def scope_question(finding):
@@ -234,8 +260,11 @@ def _strings(data, key):
     return [v.strip() for v in value]
 
 
+CardInput = namedtuple("CardInput", "reason review_url questions scope human blocking rejected")
+
+
 def load_input(path, human_path=None, gates_path=None):
-    """The card input: (reason, review_url, questions, blocking, rejected)."""
+    """The validated card input; the questions of --input, "scope" and --human apart."""
     data = P.load_json(path, "--input file")
     if not isinstance(data, dict):
         raise Invalid("--input must be a JSON object")
@@ -251,17 +280,18 @@ def load_input(path, human_path=None, gates_path=None):
     questions = data.get("questions", [])
     if questions:
         P.validate_human(questions)
-    questions = [*questions, *(scope_question(f) for f in _strings(data, "scope"))]
+    scope = _strings(data, "scope")
+    human = []
     if human_path:
         human = P.load_json(human_path, "--human file")
         P.validate_human(human)
-        questions = [*questions, *human]
     blocking = _strings(data, "blocking")
     if gates_path:
         gates = P.load_json(gates_path, "--gates file")
         V.validate(gates)
         blocking += [r for r in V.evaluate(gates)["blocking_reasons"] if r not in blocking]
-    return reason.strip(), review_url.strip(), questions, blocking, _strings(data, "rejected")
+    return CardInput(reason.strip(), review_url.strip(), questions, scope, human, blocking,
+                     _strings(data, "rejected"))
 
 
 # --- card ---------------------------------------------------------------------------
@@ -283,12 +313,19 @@ def recommended_letter(recommendation, texts):
     return None
 
 
-def card_questions(questions, blocking, rejected):
-    """The numbered questions of the card; derived ones per the rules of --help."""
-    if not questions and blocking and rejected:
+def card_questions(card, capped):
+    """The numbered questions of the card; derived ones per the rules of --help.
+
+    A capped card (the PR reached REWORK_ROUND_LIMIT) has no derived question:
+    neither the scope questions nor the review against the fix round."""
+    if capped:
+        questions = [*card.questions, *card.human]
+    else:
+        questions = [*card.questions, *(scope_question(f) for f in card.scope), *card.human]
+    if not capped and not questions and card.blocking and card.rejected:
         questions = [{"question": DERIVED_QUESTION, "options": DERIVED_OPTIONS,
                       "recommendation": DERIVED_RECOMMENDATION,
-                      "details": ("Rejected by the fix round:", rejected)}]
+                      "details": (REJECTED_TITLE, card.rejected)}]
     out = []
     for n, q in enumerate(questions, 1):
         texts = [option_text(o) for o in q["options"]]
@@ -301,16 +338,17 @@ def card_questions(questions, blocking, rejected):
     return out
 
 
-def card_data(numbered):
-    return {"version": DATA_VERSION, "answer": ANSWER_CHOICES if numbered else ANSWER_GO,
+def card_data(numbered, capped):
+    answer = ANSWER_NONE if capped else ANSWER_CHOICES if numbered else ANSWER_GO
+    return {"version": DATA_VERSION, "answer": answer,
             "questions": [{"n": q["n"], "options": list(LETTERS[:len(q["texts"])]),
                            "recommendation": q["letter"]} for q in numbered]}
 
 
-def render(reason, review_url, numbered, blocking):
-    why = f"Why a human is needed: {reason}."
-    if review_url:
-        why += f" Review: {review_url}"
+def render(card, numbered, capped):
+    why = f"Why a human is needed: {card.reason}."
+    if card.review_url:
+        why += f" Review: {card.review_url}"
     parts = [CARD_HEAD, "## Queue runner: decision card", "", why, ""]
     for q in numbered:
         parts += [f"### {q['n']}. {q['question']}", ""]
@@ -321,22 +359,29 @@ def render(reason, review_url, numbered, blocking):
             mark = " (recommended)" if letter == q["letter"] else ""
             parts.append(f"- **{letter}**: {text}{mark}")
         parts += ["", f"Recommendation: {q['recommendation']}", ""]
-    if blocking:
-        parts += ["Still blocking:", P.bullet_list(blocking), ""]
-    if numbered:
+    if capped:
+        # The findings of the dropped derived questions stay on the card as lines.
+        for title, items in ((LIMIT_SCOPE_TITLE, card.scope), (REJECTED_TITLE, card.rejected)):
+            if items:
+                parts += [title, P.bullet_list(items), ""]
+    if card.blocking:
+        parts += ["Still blocking:", P.bullet_list(card.blocking), ""]
+    if capped:
+        parts.append(f"**How to answer:** {LIMIT_TEXT}.")
+    elif numbered:
         example = " ".join(f"{q['n']}{q['letter'] or LETTERS[0]}" for q in numbered)
         parts.append("**How to answer:** reply on this PR with the number and letter of your "
                      f"choice per question, e.g. `{example}`.")
     else:
         parts.append(f"**How to answer:** {GO_TEXT}.")
-    parts += ["", f"{DATA_PREFIX}{json.dumps(card_data(numbered))}{DATA_SUFFIX}"]
+    parts += ["", f"{DATA_PREFIX}{json.dumps(card_data(numbered, capped))}{DATA_SUFFIX}"]
     return "\n".join(parts) + "\n"
 
 
-def build(args):
-    reason, review_url, questions, blocking, rejected = load_input(args.input, args.human, args.gates)
-    numbered = card_questions(questions, blocking, rejected)
-    return render(reason, review_url, numbered, blocking), card_data(numbered)
+def build(card, capped):
+    """The card body and its data; <capped> when the PR reached the rework limit."""
+    numbered = card_questions(card, capped)
+    return render(card, numbered, capped), card_data(numbered, capped)
 
 
 def is_card(body):
@@ -395,8 +440,9 @@ def answer_json(stage, text):
         raise CardFailed(stage, f"unreadable answer: {exc}")
 
 
-def upsert(repo, pr, body, data):
-    found = [c for c in pr_comments(repo, pr) if is_card(c.get("body"))]
+def upsert(repo, pr, comments, body, data):
+    """Edit the oldest card among the PR's <comments>, or create one."""
+    found = [c for c in comments if is_card(c.get("body"))]
     found.sort(key=lambda c: c.get("id") or 0)
     if found:
         card = answer_json(STAGE_UPDATE, gh(STAGE_UPDATE, "api", "-X", "PATCH",
@@ -456,6 +502,8 @@ def waiting_text(rows):
         head = f"- PR #{row['pr']} ({'issue' if len(row['issues']) == 1 else 'issues'} {issues}): "
         if row["card_url"] is None:
             lines.append(f"{head}no decision card, {row['pr_url']}")
+        elif row["answer"] == ANSWER_NONE:
+            lines.append(f"{head}rework limit reached, decision card {row['card_url']}")
         elif row["answer"] == ANSWER_GO:
             lines.append(f"{head}no decision needed, reply `go`, decision card {row['card_url']}")
         elif row["questions"] is not None:
@@ -499,6 +547,8 @@ def answer_problem(text, data):
     line = next((l.strip().strip("`").strip() for l in (text or "").splitlines() if l.strip()), "")
     if not isinstance(data, dict):
         return "the card has no readable data line"
+    if data.get("answer") == ANSWER_NONE:
+        return LIMIT_ANSWER_PROBLEM
     if data.get("answer") == ANSWER_GO:
         return None if line.casefold() == ANSWER_GO else f"not `{ANSWER_GO}`"
     options = {q.get("n"): q.get("options") or [] for q in data.get("questions") or []
@@ -617,7 +667,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    add_input_args(sub.add_parser("render", help="print the card body"))
+    p_render = sub.add_parser("render", help="print the card body")
+    add_input_args(p_render)
+    p_render.add_argument("--rework-limit-reached", action="store_true",
+                          help="the capped card of a PR that had its rework rounds")
     p_post = sub.add_parser("post", help="create or update the PR's decision card")
     p_post.add_argument("--repo", required=True, type=repo_arg)
     p_post.add_argument("--pr", required=True, type=pr_arg)
@@ -643,11 +696,14 @@ def main(argv=None):
             rows = waiting_rows(args.repo)
             sys.stdout.write(json.dumps(rows, indent=2) + "\n" if args.json else waiting_text(rows))
             return EXIT_OK
-        body, data = build(args)
+        card = load_input(args.input, args.human, args.gates)
         if args.command == "render":
+            body, _ = build(card, args.rework_limit_reached)
             sys.stdout.write(body)
             return EXIT_OK
-        result = upsert(args.repo, args.pr, body, data)
+        comments = pr_comments(args.repo, args.pr)
+        body, data = build(card, rework_limit_reached(comments))
+        result = upsert(args.repo, args.pr, comments, body, data)
     except Invalid as exc:
         print(f"queue-decision-card: invalid input: {exc}", file=sys.stderr)
         return EXIT_USAGE
