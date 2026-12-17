@@ -166,13 +166,14 @@ def data_block(body):
     return None
 
 
-def run(*args, env_extra=None, keep=False):
+def run(*args, env_extra=None, keep=False, cwd=None):
     if not keep:
         reset_stub()
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     env.update(PATH=f"{STUBBIN}:{env['PATH']}", STUB=str(STUB), HOME=str(TMP / "home"))
     env.update(env_extra or {})
-    r = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPT), *args], env=env, capture_output=True, text=True,
+                       cwd=cwd)
     try:
         out = json.loads(r.stdout)
     except ValueError:
@@ -266,6 +267,32 @@ r, _ = run("render", "--input", write_json("reason-only.json", {"reason": "re-re
            "--gates", write_json("gates.json", gates))
 check("--gates: blocking reasons come from pre-merge-verdict.py, listed findings do not",
       r.returncode == 0 and "tests: 1 failed" in r.stdout and "nit" not in r.stdout)
+
+# A --gates file of a delta review (#515): the card keeps only what the verdict keeps.
+DELTA_REPO = TMP / "delta-repo"
+DELTA_REPO.mkdir()
+
+
+def git(*args):
+    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                           "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          cwd=DELTA_REPO, capture_output=True, text=True, check=True).stdout.strip()
+
+
+git("init", "-q")
+(DELTA_REPO / "x.sh").write_text("one\ntwo\nthree\n")
+git("add", "-A")
+git("commit", "-q", "-m", "base")
+delta_base = git("rev-parse", "HEAD")
+(DELTA_REPO / "x.sh").write_text("one\nTWO\nthree\n")
+git("commit", "-q", "-am", "head")
+gates = {"repo": REPO, "pr": 42, "delta": {"base": delta_base, "head": git("rev-parse", "HEAD")},
+         "review_findings": [{"severity": "HIGH", "finding": "on the delta", "location": "x.sh:2"},
+                             {"severity": "HIGH", "finding": "old code", "location": "x.sh:3"}]}
+r, _ = run("render", "--input", write_json("reason-only.json", {"reason": "re-review BLOCKING"}),
+           "--gates", write_json("gates-delta.json", gates), cwd=DELTA_REPO)
+check("--gates with delta: 'Still blocking' lists only the findings the verdict keeps",
+      r.returncode == 0 and "on the delta" in r.stdout and "old code" not in r.stdout)
 
 human_file = write_json("pre-merge-human.json", HUMAN_INPUT["questions"][:1])
 r, _ = run("render", "--input", write_json("left.json", {
@@ -549,10 +576,15 @@ check("rework-limit: bad --pr -> exit 2, nothing sent", r.returncode == 2 and ca
 M = importlib.util.spec_from_file_location("queue_decision_card", SCRIPT)
 card_module = importlib.util.module_from_spec(M)
 M.loader.exec_module(card_module)
-check("REWORK_ROUND_LIMIT is 1 and the heading is rework.md R4's",
+rework_doc = (BIN.parent / "skills/queue-run/references/rework.md").read_text()
+r4 = rework_doc[rework_doc.index("## R4"):rework_doc.index("## R5")]
+check("REWORK_ROUND_LIMIT is 1 and the round heading is the one is_round reads",
       card_module.REWORK_ROUND_LIMIT == 1
-      and card_module.ROUND_HEADING == "## Queue runner: rework round"
-      and "## Queue runner: rework round" in (BIN.parent / "skills/queue-run/references/rework.md").read_text())
+      and card_module.ROUND_HEADING == "## Queue runner: rework round")
+check("rework.md R4 posts the round comment with `queue-decision-card.py round`, "
+      "with no hand-written marker or heading (#515 D4)",
+      "queue-decision-card.py round --repo" in r4 and MARKER not in r4
+      and "## Queue runner: rework round" not in rework_doc and "gh pr comment <pr>" not in r4)
 check("rework_limit_reached counts round comments against the limit",
       card_module.rework_limit_reached([{"body": ROUND_BODY}])
       and not card_module.rework_limit_reached([{"body": None}, {}]))
@@ -560,6 +592,36 @@ claim_text = (BIN / "queue-claim.sh").read_text()
 check("queue-claim.sh defines no round heading or limit of its own",
       "## Queue runner: rework round" not in claim_text
       and not any(l.lstrip().startswith("REWORK_ROUND_LIMIT=") for l in claim_text.splitlines()))
+
+# --- round: the round comment, written by the same constants is_round reads (#515 D4) ---
+
+print("--- round ---")
+ROUND_TEXT = "Addressed: https://github.com/owner/repo/pull/42#pullrequestreview-9\n\nFixed:\n- abc1234: x\n"
+round_file = TMP / "round.md"
+round_file.write_text(ROUND_TEXT)
+ROUND = ["round", "--repo", REPO, "--pr", "42", "--body-file", str(round_file)]
+r, out = run(*ROUND)
+posted = comments()
+check("round: exit 0, one POST, status created with the comment url and id",
+      r.returncode == 0 and out and out.get("status") == "created" and len(of_method("POST")) == 1
+      and out.get("comment_url", "").endswith("#issuecomment-1000") and out.get("comment_id") == 1000)
+check("round: the comment is the marker, the round heading, then the body",
+      posted and posted[0]["body"] == f"{MARKER}\n## Queue runner: rework round\n\n{ROUND_TEXT}")
+r, _ = run("rework-limit", "--repo", REPO, "--pr", "42", keep=True)
+check("round: rework-limit counts the posted comment as a round", r.stdout.strip() == "true")
+check("round: is_round accepts the posted body", card_module.is_round(posted[0]["body"]) if posted else False)
+for name, text in (("a body that starts with the marker", f"{MARKER}\n## Queue runner: rework round\n\nx"),
+                   ("a body that starts with the marker after blank lines", f"\n\n{MARKER}\nx"),
+                   ("an empty body", " \n")):
+    round_file.write_text(text)
+    r, out = run(*ROUND)
+    check(f"round: {name} -> exit 2, nothing sent", r.returncode == 2 and calls() == [])
+r, _ = run("round", "--repo", REPO, "--pr", "42", "--body-file", str(TMP / "nope.md"))
+check("round: a missing body file -> exit 2, nothing sent", r.returncode == 2 and calls() == [])
+round_file.write_text(ROUND_TEXT)
+r, out = run(*ROUND, env_extra={"STUB_FAIL": "create"})
+check("round: create error -> exit 3, stage create",
+      r.returncode == 3 and out and out.get("status") == "failed" and out.get("stage") == "create")
 
 reset_stub()
 (STUB / "issues.json").write_text(json.dumps([{"number": 17, "labels": [{"name": "agent-pr"}]}]))
@@ -686,6 +748,9 @@ check("--help documents the markers, the answer format and the exit codes",
 check("--help documents rework-limit, the handback field and REWORK_ROUND_LIMIT (#508)",
       "rework-limit" in r.stdout and "rework_limit_reached" in r.stdout
       and "REWORK_ROUND_LIMIT" in r.stdout)
+check("--help documents round and its --body-file (#515)",
+      "round   --repo <owner/name> --pr <N> --body-file <file>" in r.stdout
+      and "round:" in r.stdout)
 check("--help documents the capped card (#510)",
       "--rework-limit-reached" in r.stdout and "none" in r.stdout
       and "Rework limit reached: merge, close or take over by hand" in r.stdout)

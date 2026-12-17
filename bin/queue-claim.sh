@@ -94,16 +94,19 @@
 #           refused before any label moves, and so is an issue-side
 #           `agent-rework` whose only open closing PR reached it
 #           (`queue-decision-card.py rework-limit`); the claim goes on with
-#           the next candidate. The refusal, in this order: one
-#           `<!-- queue-runner -->` comment on the PR, "rework limit reached
-#           (`REWORK_ROUND_LIMIT` round): merge, close or take over by hand"
-#           (it also moves the reply cutoff past the human's reply);
-#           `agent-rework` off the PR and its open issues; the PR in
-#           `needs-decision`; one line on stderr. `needs-human` stays. The
+#           the next candidate. The refusal, in this order (#515): the PR in
+#           `needs-decision`; one `<!-- queue-runner -->` comment on the PR,
+#           "rework limit reached (`REWORK_ROUND_LIMIT` round):
+#           merge, close or take over by hand" (it also moves the reply
+#           cutoff past the human's reply); `agent-rework` off the PR, then off its open
+#           issues, which get `needs-human` instead, so
+#           `queue-decision-card.py waiting` lists the PR; one line on
+#           stderr. `needs-human` already on the PR or an issue stays. The
 #           human then merges, closes or takes the PR over by hand; a second
 #           claim --rework leaves it alone. A failed gh step warns and skips
-#           the PR (its issues are not claimed in this call); the next claim
-#           retries the refusal, which may post a second comment.
+#           the PR (its issues are not claimed in this call); the steps after
+#           it do not run, so the trigger stays and the next claim retries
+#           the refusal, which may post a second comment.
 #           The open PR closing the claimed issue is put in the state
 #           `working` when it is the only one, whatever its labels: that is
 #           the PR the rework round works on. With none or several, the round
@@ -471,16 +474,24 @@ own_closing_issues() {
 
 # refuse_rework <pr>: the PR had its rework rounds (the REWORK_ROUND_LIMIT of
 # queue-decision-card.py, #503 D4), so no further round runs on it (#508). In
-# this order: one marker comment on the PR saying why and what the human does
-# now (the marker also moves the hand-back reply cutoff past the human's
-# reply), `agent-rework` off the PR and off every open issue it closes, the
-# PR in `needs-decision`, one line on stderr. `needs-human` is left alone.
-# A failed gh step warns and returns 1 without the later steps; the next
-# claim --rework finds the PR again and retries, which may post a second
-# comment.
+# this order (#515 D2): read the issues the PR closes; the PR in
+# `needs-decision`; one marker comment on the PR saying why and what the human
+# does now (the marker also moves the hand-back reply cutoff past the human's
+# reply); `agent-rework` off the PR, then off every open issue it closes, which
+# gets `needs-human` in the same edit (#515 D3), so `queue-decision-card.py
+# waiting` lists the PR again; one line on stderr.
+# Each trigger moves only after the steps before it succeeded, so a failed gh
+# step warns and returns 1 without the later steps, and the next claim
+# --rework finds the PR again and retries: a reply because the comment did not
+# move its cutoff, a label because its `agent-rework` is dropped last. A retry
+# after a failed label drop posts a second comment.
 refuse_rework() {
     local pr="$1" body issues i labels failed=""
     issues=$(own_closing_issues "$pr") || failed="read the issues PR #$pr closes"
+    # In a subshell: its gh_fail must not end the claim.
+    if [[ -z "$failed" ]] && ! ( set_pr_state "$pr" "$STATE_DECISION" ); then
+        failed="put PR #$pr in the state '$STATE_DECISION'"
+    fi
     if [[ -z "$failed" ]]; then
         body=$(mktemp)
         printf '%s\nQueue runner: rework limit reached (`REWORK_ROUND_LIMIT` round, `queue-decision-card.py`): merge, close or take over by hand.\n\nThis PR already had its rework round, so this hand-back starts none. `%s` is removed from the PR and its issues; the PR is `%s`.\n' \
@@ -496,13 +507,9 @@ refuse_rework() {
         [[ -z "$failed" ]] || break
         labels=$(labels_of "$i") || { failed="read the labels of #$i"; break; }
         grep -qxF "state:OPEN" <<< "$labels" && grep -qxF -- "$REWORK_LABEL" <<< "$labels" || continue
-        gh issue edit "$i" --remove-label "$REWORK_LABEL" >/dev/null \
-            || failed="drop '$REWORK_LABEL' from #$i"
+        gh issue edit "$i" --remove-label "$REWORK_LABEL" --add-label "$HUMAN_LABEL" >/dev/null \
+            || failed="move '$REWORK_LABEL' to '$HUMAN_LABEL' on #$i"
     done
-    # In a subshell: its gh_fail must not end the claim.
-    if [[ -z "$failed" ]] && ! ( set_pr_state "$pr" "$STATE_DECISION" ); then
-        failed="put PR #$pr in the state '$STATE_DECISION'"
-    fi
     if [[ -n "$failed" ]]; then
         echo "warning: skipped refusing the rework of PR #$pr (rework limit reached): gh could not $failed; the next claim --rework retries it" >&2
         return 1

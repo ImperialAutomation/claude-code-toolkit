@@ -165,7 +165,13 @@ PAGES = [
                       later=[(HUMAN, f"{MARKER}\nfollowup: out of scope for this PR, tracked in #9")]),
                thread("PRRT_fixed_rereview", resolved=True, comment_id=113,
                       later=[(HUMAN, f"{MARKER}\nfixed in def5678"),
-                             (APP, "Still applies at this re-review: x")])]},
+                             (APP, "Still applies at this re-review: x")]),
+               # A re-review answered a rejection, a later round left it, a human
+               # resolved it (#515): no outcome after the rejection holds.
+               thread("PRRT_rereviewed", resolved=True, comment_id=114,
+                      later=[(HUMAN, f"{MARKER}\nrejected: by design"),
+                             (HUMAN, f"{MARKER}\nStill applies at this re-review:\n\nx"),
+                             (HUMAN, f"{MARKER}\nleft: see decision card")])]},
 ]
 (STUB / "pages.json").write_text(json.dumps(PAGES))
 
@@ -275,7 +281,8 @@ ids = [t["id"] for t in out] if isinstance(out, list) else []
 check("list --all: exit 0", r.returncode == 0)
 check("list --all: every review-app thread, resolved or not, none with a human in it",
       ids == ["PRRT_open", "PRRT_done", "PRRT_old", "PRRT_ours", "PRRT_reopened", "PRRT_rejected",
-              "PRRT_fixed", "PRRT_wontfix", "PRRT_followup", "PRRT_fixed_rereview"])
+              "PRRT_fixed", "PRRT_wontfix", "PRRT_followup", "PRRT_fixed_rereview",
+              "PRRT_rereviewed"])
 by_id = {t["id"]: t for t in out or []}
 check("list --all: each entry carries its resolved state",
       by_id.get("PRRT_done", {}).get("resolved") is True
@@ -286,8 +293,11 @@ check("list --all: an unresolved thread is still open, a reopened rejection too"
       and status.get("PRRT_ours") == ("still open", None)
       and status.get("PRRT_reopened") == ("still open", None))
 check("list --all: fixed with its sha", status.get("PRRT_fixed") == ("fixed", "abc1234"))
-check("list --all: the last outcome reply counts, not a later re-review comment",
+check("list --all: a later review-app comment without the marker leaves the outcome",
       status.get("PRRT_fixed_rereview") == ("fixed", "def5678"))
+check("list --all (#515): the last queue-runner reply decides; one without an outcome "
+      "(a re-review, left:) is resolved, not an older rejected",
+      status.get("PRRT_rereviewed") == ("resolved", None))
 check("list --all: rejected, won't fix and follow-up",
       status.get("PRRT_rejected") == ("rejected", None)
       and status.get("PRRT_wontfix") == ("won't fix", None)

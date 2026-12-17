@@ -78,7 +78,7 @@ Call the `/code-review` skill through the Skill tool, level first and always exp
 
 Do not pass `--comment` or `--fix`: this phase only collects findings. Each finding has a file, a line, a summary and a failure scenario.
 
-In delta mode this phase runs the same way: `/code-review` has no commit-range target, so it reviews the whole PR, and `pre-merge-verdict.py` drops every finding that is not on a line of the delta (Phase 8). Record every finding; do not filter them yourself.
+In delta mode this phase runs the same way: `/code-review` has no commit-range target, so it reviews the whole PR, and `pre-merge-verdict.py` drops every finding that is not about the delta (Phase 8). Record every finding; do not filter them yourself.
 
 Assign each finding a **shadow severity** against these fixed criteria. **Only a HIGH finding blocks**; MEDIUM and LOW are listed in the report and can go into a follow-up issue, but do not block:
 
@@ -185,7 +185,7 @@ The verdict comes from one helper, so this skill and `/pre-merge --post` read th
 
 `pr` is `null` without a PR number; leave a section out (or empty) when its phase did not run.
 
-**Delta mode** adds `"delta": {"base": "<sha>", "head": "<headRefOid>"}` (full commit shas, lowercase hex). The helper then drops every finding of either review that is not on a line added or changed in `git diff <base>..<head>`, before it computes the verdict: a `/code-review` finding by its `file` and `line`, a `/review` finding by a `location` of the form `file:line`; a finding without a line is dropped too. Run it in the checked-out repository, where git can see both commits. Its output then has `delta.dropped` (how many findings it dropped) and `delta.line` for the report. `pre-merge-post.py` applies the same filter to the same gates file. Without `delta` nothing is dropped.
+**Delta mode** adds `"delta": {"base": "<sha>", "head": "<headRefOid>"}` (full commit shas, lowercase hex). The helper then drops every finding of either review that is not about `git diff <base>..<head>`, before it computes the verdict: a `/code-review` finding by its `file` and `line`, a `/review` finding by a `location` of the form `file:line` or `file`. It keeps a finding on a line added or changed there, one without a line whose file is in that diff, and one without a file (`location` `-` or empty) (#515). Run it in the checked-out repository, where git can see both commits. Its output then has `delta.dropped` (how many findings it dropped) and `delta.line` for the report. `pre-merge-post.py` applies the same filter to the same gates file. Without `delta` nothing is dropped.
 
 **Out-of-scope findings.** A finding of either review that is clearly outside the PR's scope (its code is untouched by the diff and the gap already exists on the base branch, or fixing it goes beyond the issue's acceptance criteria; the full rule is "Out-of-scope findings" in `~/.claude/skills/queue-run/references/review-and-fix.md`) gets `"followup": "<key>"`: its thread id, or a short slug such as `bin/x.sh:redirect-gap`. It never blocks, whatever its severity; the helper reports it under `followup_findings`. With `--post`, read the PR body's Follow-ups first (`~/.claude/bin/pr-followup.py list --repo <repo> --pr <PR>`): a finding listed there is a follow-up under its listed key. When the scope is unclear, leave the finding as it is.
 
